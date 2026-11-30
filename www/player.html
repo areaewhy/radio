@@ -25,7 +25,16 @@
   button { font: inherit; font-size: 1.1rem; padding: .7rem 2.2rem; border-radius: 99px; cursor: pointer;
            border: 2px solid var(--c); background: none; color: var(--c); }
   button.on { background: var(--c); color: #0b0b0b; }
-  #viz { display: block; width: min(22rem, 80vw); height: 72px; margin: 0 auto 1.5rem; }
+  #vizbox { width: min(22rem, 80vw); margin: 0 auto 1.5rem; }
+  #viz, #mviz { display: block; width: 100%; height: 72px; }
+  #vizbox[data-mode=spectrogram] #viz { height: 110px; }
+  #vizbox[data-mode=vector] #viz, #vizbox[data-mode=radial] #viz { height: 180px; }
+  #vizbox[data-mode=off] #viz { height: 0; }
+  #mviz { height: 200px; border-radius: 8px; cursor: pointer; }
+  #viz[hidden], #mviz[hidden] { display: none; }
+  #vizmode { font: inherit; font-size: .75rem; margin-top: .5rem; padding: .15rem .6rem; border-radius: 99px;
+             background: none; color: var(--c); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); opacity: .8; }
+  #vizmode option { background: #111; color: #f4f4f4; }
   #thumbs { display: flex; gap: .6rem; justify-content: center; margin: 1rem auto 0; }
   #thumbs button { font-size: .9rem; padding: .35rem 1.1rem; border-width: 1px; opacity: .85;
                    font-variant-numeric: tabular-nums; }
@@ -52,7 +61,11 @@
     <dt>Before</dt><dd id="prev"></dd>
     <dt>Next</dt><dd id="next"></dd>
   </dl>
-  <canvas id="viz" aria-hidden="true"></canvas>
+  <div id="vizbox">
+    <canvas id="viz" aria-hidden="true"></canvas>
+    <canvas id="mviz" aria-hidden="true" title="Click for the next preset" hidden></canvas>
+    <select id="vizmode" aria-label="Visualizer"></select>
+  </div>
   <button id="play" type="button">Tune in</button>
   <div id="thumbs" hidden>
     <button id="up" type="button" aria-label="Thumbs up">👍</button>
@@ -72,39 +85,182 @@
   const btn = document.getElementById('play');
   document.getElementById('name').textContent = name;
   audio.volume = 0.8;
-  document.getElementById('vol').oninput = e => audio.volume = e.target.value;
+  // Once Web Audio is up, volume is a gain node after the visualizers, so they
+  // read full-level audio whatever the slider says (element volume scales their input).
+  document.getElementById('vol').oninput = e => gain ? gain.gain.value = e.target.value : audio.volume = e.target.value;
 
-  // Spectrum: the stream is same-origin, so Web Audio may read it. Built on the
-  // first Tune in (browsers only start audio after a click); all in the browser.
+  // Visualizers: the stream is same-origin, so Web Audio may read it. Built on the
+  // first Tune in (browsers only start audio after a click); all in the listener's
+  // browser, nothing on the server. Nothing is drawn while the tab is hidden.
+  //   source -> analyser (mono mix) -> speakers
+  //   source -> splitter -> aL, aR    (meters, vectorscope)
   const viz = document.getElementById('viz'), g = viz.getContext('2d');
-  let analyser = null, bins = null;
+  const mviz = document.getElementById('mviz'), box = document.getElementById('vizbox');
+  const pick = document.getElementById('vizmode');
+  const MODES = { spectrum: 'Spectrum', spectrogram: 'Spectrogram', scope: 'Oscilloscope',
+                  vector: 'Vectorscope (stereo)', radial: 'Radial', meters: 'Level meters',
+                  milkdrop: 'Milkdrop (WebGL)', off: 'Off' };
+  let mode = MODES[localStorage.radioViz] ? localStorage.radioViz : 'spectrum';
+  pick.append(...Object.entries(MODES).map(([k, v]) => new Option(v, k, false, k === mode)));
+  pick.onchange = () => setMode(pick.value);
+  let actx = null, src = null, gain = null, analyser = null, aL = null, aR = null, bins, wave, wl, wr, raf = 0;
+  const peaks = [0, 0];
+  // Auto-gain for scope/vectorscope: scale to the recent peak (falls ~3 s to half), so
+  // quiet live recordings still fill the box. Never boosts more than 10x.
+  let agcPeak = .1;
+  const agc = (...bufs) => { let pk = 0; for (const b of bufs) for (const v of b) pk = Math.max(pk, Math.abs(v)); agcPeak = Math.max(pk, agcPeak * .996, .1); return 1 / agcPeak; };
+  function setMode(m) {
+    mode = localStorage.radioViz = m;
+    box.dataset.mode = m;
+    mviz.hidden = m !== 'milkdrop'; viz.hidden = m === 'milkdrop';
+    g.clearRect(0, 0, viz.width, viz.height);
+    if (m === 'milkdrop' && actx) loadMilk();
+  }
+  setMode(mode);
   function startViz() {
-    if (!analyser) {
-      const ctx = new AudioContext();
-      analyser = ctx.createAnalyser();
+    if (!actx) {
+      actx = new AudioContext();
+      src = actx.createMediaElementSource(audio);
+      analyser = actx.createAnalyser();
       analyser.fftSize = 2048;
       analyser.smoothingTimeConstant = 0.8;
-      ctx.createMediaElementSource(audio).connect(analyser);
-      analyser.connect(ctx.destination);
+      gain = actx.createGain();
+      gain.gain.value = document.getElementById('vol').value;
+      audio.volume = 1;
+      src.connect(analyser).connect(gain).connect(actx.destination);
+      const split = actx.createChannelSplitter(2);
+      src.connect(split);
+      aL = actx.createAnalyser(); aR = actx.createAnalyser();
+      aL.fftSize = aR.fftSize = 2048;
+      split.connect(aL, 0); split.connect(aR, 1);
       bins = new Uint8Array(analyser.frequencyBinCount);
-      requestAnimationFrame(draw);
+      wave = new Float32Array(2048); wl = new Float32Array(2048); wr = new Float32Array(2048);
+      if (mode === 'milkdrop') loadMilk();
+      loop();
     }
-    analyser.context.resume();
+    actx.resume();
   }
+  function loop() { if (!raf && !document.hidden) raf = requestAnimationFrame(draw); }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else if (actx) loop();
+  });
+
+  // Log frequency scale (~40 Hz to ~16 kHz), so bass doesn't take one sliver.
+  // band(i, n) = loudest bin (0..255) in the i-th of n log-spaced bands.
+  function band(i, n) {
+    const hz = actx.sampleRate / analyser.fftSize;
+    const lo = Math.floor(40 * Math.pow(400, i / n) / hz), hi = Math.max(lo + 1, Math.floor(40 * Math.pow(400, (i + 1) / n) / hz));
+    let v = 0; for (let k = lo; k < hi && k < bins.length; k++) v = Math.max(v, bins[k]);
+    return v;
+  }
+  const DRAW = {
+    spectrum(w, h, c) {
+      analyser.getByteFrequencyData(bins);
+      g.clearRect(0, 0, w, h); g.fillStyle = c;
+      const n = 48, bw = w / n;
+      for (let i = 0; i < n; i++) { const bh = Math.max(1, band(i, n) / 255 * h); g.fillRect(i * bw + bw * .15, h - bh, bw * .7, bh); }
+    },
+    // Time runs right to left; low notes at the bottom; brighter = louder.
+    spectrogram(w, h, c) {
+      analyser.getByteFrequencyData(bins);
+      const s = Math.max(1, Math.round(devicePixelRatio));
+      g.globalCompositeOperation = 'copy'; g.drawImage(viz, -s, 0); g.globalCompositeOperation = 'source-over';
+      g.fillStyle = c;
+      const n = Math.min(128, h), rh = h / n;
+      for (let i = 0; i < n; i++) {
+        g.globalAlpha = Math.pow(band(i, n) / 255, 1.8);
+        g.fillRect(w - s, h - (i + 1) * rh, s, Math.ceil(rh));
+      }
+      g.globalAlpha = 1;
+    },
+    // Starts each frame at a rising zero crossing, so a steady tone stands still.
+    scope(w, h, c) {
+      analyser.getFloatTimeDomainData(wave);
+      g.clearRect(0, 0, w, h);
+      const k = agc(wave); let t = 0; for (let i = 1; i < 1024; i++) if (wave[i - 1] < 0 && wave[i] >= 0) { t = i; break; }
+      g.strokeStyle = c; g.lineWidth = 1.5 * devicePixelRatio; g.beginPath();
+      for (let i = 0; i < 1024; i++) { const x = i / 1023 * w, y = h / 2 - wave[t + i] * k * h / 2 * .9; i ? g.lineTo(x, y) : g.moveTo(x, y); }
+      g.stroke();
+    },
+    // Goniometer: mono = vertical line, wide stereo = a cloud, out of phase = horizontal.
+    vector(w, h, c) {
+      aL.getFloatTimeDomainData(wl); aR.getFloatTimeDomainData(wr);
+      g.globalCompositeOperation = 'destination-out'; g.fillStyle = 'rgba(0,0,0,.3)'; g.fillRect(0, 0, w, h);
+      g.globalCompositeOperation = 'source-over';
+      const k = Math.min(w, h) / 2 * .9 / Math.SQRT2 * agc(wl, wr);
+      g.strokeStyle = c; g.globalAlpha = .55; g.lineWidth = devicePixelRatio; g.beginPath();
+      for (let i = 0; i < wl.length; i++) { const x = w / 2 + (wr[i] - wl[i]) * k, y = h / 2 - (wl[i] + wr[i]) * k; i ? g.lineTo(x, y) : g.moveTo(x, y); }
+      g.stroke(); g.globalAlpha = 1;
+    },
+    radial(w, h, c) {
+      analyser.getByteFrequencyData(bins);
+      g.clearRect(0, 0, w, h);
+      const n = 96, m = Math.min(w, h), r0 = m * .18, len = m * .3, cx = w / 2, cy = h / 2;
+      g.strokeStyle = c; g.lineWidth = Math.max(1, 2 * Math.PI * r0 / n * .6); g.lineCap = 'round'; g.beginPath();
+      for (let i = 0; i < n; i++) {
+        const a = i / n * 2 * Math.PI - Math.PI / 2, r1 = r0 + Math.max(1, band(i, n) / 255 * len);
+        g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      }
+      g.stroke();
+    },
+    // RMS bar plus a peak-hold tick per channel, -48..0 dBFS.
+    meters(w, h, c) {
+      aL.getFloatTimeDomainData(wl); aR.getFloatTimeDomainData(wr);
+      g.clearRect(0, 0, w, h); g.font = `${11 * devicePixelRatio}px system-ui`; g.textBaseline = 'middle';
+      const pad = 18 * devicePixelRatio, bh = h * .28, db = v => Math.max(0, Math.min(1, (20 * Math.log10(v + 1e-9) + 48) / 48));
+      [wl, wr].forEach((d, ch) => {
+        let sum = 0, pk = 0; for (const v of d) { sum += v * v; pk = Math.max(pk, Math.abs(v)); }
+        const y = h * (ch ? .62 : .1), bw = w - pad, rms = db(Math.sqrt(sum / d.length));
+        peaks[ch] = Math.max(db(pk), peaks[ch] - .006);
+        g.fillStyle = c; g.globalAlpha = .18; g.fillRect(pad, y, bw, bh);
+        g.globalAlpha = 1; g.fillRect(pad, y, bw * rms, bh);
+        g.fillRect(pad + bw * peaks[ch] - devicePixelRatio, y, 2 * devicePixelRatio, bh);
+        g.fillText(ch ? 'R' : 'L', 2 * devicePixelRatio, y + bh / 2);
+      });
+    },
+    off(w, h) { g.clearRect(0, 0, w, h); },
+  };
   function draw() {
-    requestAnimationFrame(draw);
-    const w = viz.width = viz.clientWidth * devicePixelRatio, h = viz.height = viz.clientHeight * devicePixelRatio;
-    g.clearRect(0, 0, w, h);
-    if (audio.paused) return;
-    analyser.getByteFrequencyData(bins);
-    // 48 bars on a log scale (~40 Hz to ~16 kHz), so bass doesn't take one sliver.
-    const n = 48, rate = analyser.context.sampleRate, hz = rate / analyser.fftSize;
-    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--c');
-    for (let i = 0; i < n; i++) {
-      const lo = Math.floor(40 * Math.pow(400, i / n) / hz), hi = Math.max(lo + 1, Math.floor(40 * Math.pow(400, (i + 1) / n) / hz));
-      let v = 0; for (let k = lo; k < hi && k < bins.length; k++) v = Math.max(v, bins[k]);
-      const bh = Math.max(1, (v / 255) * h), bw = w / n;
-      g.fillRect(i * bw + bw * .15, h - bh, bw * .7, bh);
+    raf = 0; loop();
+    if (mode === 'milkdrop') { if (milk && !audio.paused) { sizeMilk(); milk.render(); } return; }
+    const w = Math.round(viz.clientWidth * devicePixelRatio), h = Math.round(viz.clientHeight * devicePixelRatio);
+    if (viz.width !== w || viz.height !== h) { viz.width = w; viz.height = h; }
+    if (audio.paused) { g.clearRect(0, 0, w, h); return; }
+    DRAW[mode](w, h, getComputedStyle(document.documentElement).getPropertyValue('--c'));
+  }
+
+  // Milkdrop: butterchurn (https://github.com/jberg/butterchurn), loaded from a CDN only
+  // when picked. New preset every 30 s; click for the next one now.
+  let milk = null, milkLoad = null, presets = {}, presetKeys = [], milkTimer = 0;
+  const script = u => new Promise((ok, fail) => { const e = document.createElement('script'); e.src = u; e.onload = ok; e.onerror = fail; document.head.append(e); });
+  function loadMilk() {
+    milkLoad ??= Promise.all([script('https://unpkg.com/butterchurn@2.6.7/lib/butterchurn.min.js'),
+                              script('https://unpkg.com/butterchurn-presets@2.4.7/lib/butterchurnPresets.min.js')])
+      .then(() => {
+        const bc = window.butterchurn.default || window.butterchurn, bp = window.butterchurnPresets.default || window.butterchurnPresets;
+        milk = bc.createVisualizer(actx, mviz, { width: mviz.clientWidth || 352, height: mviz.clientHeight || 200, pixelRatio: devicePixelRatio });
+        milk.connectAudio(src);
+        presets = bp.getPresets(); presetKeys = Object.keys(presets);
+        nextPreset(0);
+      })
+      .catch(err => {
+        console.warn('radio: milkdrop unavailable', err);
+        pick.querySelector('option[value=milkdrop]').disabled = true;
+        pick.value = 'spectrum'; setMode('spectrum');
+      });
+  }
+  function nextPreset(blend = 2.7) {
+    clearTimeout(milkTimer);
+    const k = presetKeys[Math.floor(Math.random() * presetKeys.length)];
+    milk.loadPreset(presets[k], blend); mviz.title = k + ' (click for the next preset)';
+    milkTimer = setTimeout(nextPreset, 30000);
+  }
+  mviz.onclick = () => milk && nextPreset();
+  function sizeMilk() {
+    const w = mviz.clientWidth, h = mviz.clientHeight;
+    if (mviz.width !== Math.round(w * devicePixelRatio) || mviz.height !== Math.round(h * devicePixelRatio)) {
+      mviz.width = Math.round(w * devicePixelRatio); mviz.height = Math.round(h * devicePixelRatio);
+      milk.setRendererSize(w, h);
     }
   }
 

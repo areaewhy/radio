@@ -30,8 +30,12 @@ Order = play order.
 
 ## Player page
 
-- **Spectrum**: the bars under the song are drawn in the listener's browser (Web Audio
-  `AnalyserNode`); the server does nothing extra.
+- **Visualizers**: a dropdown under the song picks Spectrum, Spectrogram, Oscilloscope,
+  Vectorscope (stereo), Radial, Level meters, Milkdrop or Off (remembered per browser). All drawn
+  in the listener's browser (Web Audio `AnalyserNode`); the server does nothing extra. Nothing is
+  drawn while the tab is hidden. Volume is a Web Audio gain after the visualizers, so they don't
+  shrink when the slider is low. Milkdrop is [butterchurn](https://github.com/jberg/butterchurn)
+  (WebGL), loaded from unpkg only when picked; a new preset every 30 s, click it for the next.
 - **Stays connected**: while tuned in, the page reconnects by itself when the stream drops
   (a server update or restart: listeners hear a few seconds of silence, no click needed), when
   audio stalls for 8 s, or when it falls more than 15 s behind live. Pausing from outside the
