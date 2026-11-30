@@ -13,6 +13,7 @@ moment. Built on [Liquidsoap 2.4](https://www.liquidsoap.info/doc-2.4.6/)
 | `/nowplaying/<name>` | `{name, color, tracks, listeners, title, artist, album}` |
 | `/stations` | the same for every station, as a list |
 | `POST /playlist` | create or replace a station (`Authorization: Bearer <token>`) |
+| `/live/<name>` | Icecast source mount of a broadcast station (password = token) |
 
 ## Building playlists
 
@@ -47,6 +48,44 @@ A POST whose `start` song is already playing just swaps the queue; any other jum
 Optional `fallback: [...]` loops when the queue runs out; an empty `tracks` switches to it at
 once (jellytune's "Radio: off"). Omit `fallback` to keep the last one sent.
 [jellytune](https://github.com/areaewhy/jellytune) uses this to mirror each user's queue.
+
+### Broadcast stations (send audio from your computer)
+
+`{"name": "maniac-live", "broadcast": true}` (no tracks) makes a **broadcast** station: hidden
+like a live station, it plays whatever a source client sends to `/live/<name>`, and silence
+when nothing is connected. `/nowplaying` adds `on_air` and shows the title the client sends.
+
+```sh
+curl -X POST -H "Authorization: Bearer $(cat ~/.config/radio/token)" \
+  -d '{"name":"maniac-live","broadcast":true}' https://radio.example.com/playlist
+```
+
+Source client settings ([BUTT](https://danielnoethen.de/butt/), Mixxx, ffmpeg, ...): server type
+**Icecast**, mount `/live/<name>`, user `source`, **password = your POST token**, no TLS.
+
+**Not through the normal Cloudflare hostname**: Cloudflare holds an HTTP upload until it ends,
+so listeners hear silence. Use a TCP route through the same tunnel instead
+([docs](https://developers.cloudflare.com/cloudflare-one/applications/non-http/cloudflared-authentication/arbitrary-tcp/)):
+
+1. In the tunnel, add a public hostname `live.<yourdomain>` -> service `TCP` `radio:8000`
+   (or `localhost:8688` for a cloudflared on the host).
+2. On the sending computer: `cloudflared access tcp --hostname live.<yourdomain> --url 127.0.0.1:8005`
+   (leave it running; it carries the stream over the tunnel, encrypted).
+3. In BUTT: server `127.0.0.1`, port `8005`.
+
+On the box itself, skip 1-2 and use `127.0.0.1:8688`. A station's kind can't
+change: a POST with tracks to a broadcast name (or `broadcast` to a playlist name) is refused.
+Rotating the token means updating the source client's password too.
+
+To send what you're hearing on Windows: install [VB-Cable](https://vb-audio.com/Cable/), set the
+app's (or the system's) output to *CABLE Input*, pick *CABLE Output* as BUTT's input, and in Sound
+settings > Recording > CABLE Output > Listen, tick *Listen to this device* so you still hear it.
+
+```sh
+# quick test without BUTT (password URL-encoded)
+ffmpeg -re -f lavfi -i sine=frequency=440 -c:a libmp3lame -b:a 128k -content_type audio/mpeg \
+  -f mp3 "icecast://source:<token>@127.0.0.1:8688/live/maniac-live"
+```
 
 Source-server load: a station **only fetches tracks while someone is listening**. Idle, it
 finishes what it already downloaded and plays silence; the first listener starts it again
@@ -92,6 +131,9 @@ To rotate: new token in step 1, new hash in step 3, `docker compose up -d`, and 
   Cloudflare (it carries `CF-Connecting-IP` / `CF-Ray`, which outside callers cannot strip), so only
   things on the box or LAN (jellytune, ssh) can change stations. Pushes from elsewhere then go
   through ssh: `python playlist.py push http://127.0.0.1:8688 ...` on the server.
+  A TCP hostname (broadcast stations) carries no `CF-*` headers, so it gets around
+  `LOCAL_POST_ONLY`; if you use both, put a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/)
+  policy on that hostname.
 - Station names are `a-z 0-9 -`, colors `#RRGGBB`; pages insert text with `textContent`.
 - The container runs as the non-root `liquidsoap` user and only writes to its `/data` volume.
 - **No listener cap.** Liquidsoap's built-in server cannot limit or kick listeners. Each listener

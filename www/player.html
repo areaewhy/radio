@@ -73,7 +73,8 @@
       const m = await r.json();
       document.documentElement.style.setProperty('--c', m.color);
       if (m.hidden) document.querySelector('a.back')?.remove();
-      document.getElementById('title').textContent = m.title || (m.listeners ? 'Loading…' : 'Tune in to start');
+      document.getElementById('title').textContent = m.title ||
+        (m.broadcast ? (m.on_air ? 'On air' : 'Off air') : m.listeners ? 'Loading…' : 'Tune in to start');
       document.getElementById('artist').textContent = [m.artist, m.album].filter(Boolean).join(' — ');
       document.title = (m.title ? m.title + ' · ' : '') + name;
       // Peek only: listeners see the previous and next song but cannot switch.

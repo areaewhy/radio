@@ -44,23 +44,26 @@ def parse_tracks(s) =
   t
 end
 
-# {name, color?, tracks, live?, start?, fallback?}; a bare array means the station "main".
-# live: hidden from /stations, `start` is the track playing now, and when the queue
-# runs out (or is empty) the station loops `fallback`. fallback absent = keep the old one.
+# {name, color?, tracks, live?, start?, fallback?, broadcast?}; a bare array means the
+# station "main". live: hidden from /stations, `start` is the track playing now, and when
+# the queue runs out (or is empty) the station loops `fallback`. fallback absent = keep
+# the old one. broadcast: no tracks; plays what a source client sends to /live/<name>.
 def parse_post(s) =
   try
     let json.parse (p : {name: string, color: string?, live: bool?, start: int?,
-      tracks: [{url: string, title: string?, artist: string?, album: string?}],
+      broadcast: bool?,
+      tracks: [{url: string, title: string?, artist: string?, album: string?}]?,
       fallback: [{url: string, title: string?, artist: string?, album: string?}]?}) = s
-    (string.case(lower=true, string.trim(p.name)), p.color ?? "", p.tracks,
-     p.live ?? false, p.start ?? 0, p.fallback)
+    (string.case(lower=true, string.trim(p.name)), p.color ?? "", p.tracks ?? [],
+     p.live ?? false, p.start ?? 0, p.fallback, p.broadcast ?? false)
   catch _ do
-    ("main", "", parse_tracks(s), false, 0, null)
+    ("main", "", parse_tracks(s), false, 0, null, false)
   end
 end
 
 def valid_name(n) = r/^[a-z0-9][a-z0-9-]{0,39}$/.test(n) end
 def valid_color(c) = r/^#[0-9a-fA-F]{6}$/.test(c) end
+def token_ok(given) = token_md5 != "" and given != "" and string.digest(given) == token_md5 end
 
 # --- stations -------------------------------------------------------------
 stations = ref([])
@@ -178,9 +181,54 @@ def make_station(name, color, initial, live, initial_fallback) =
   end
   log.important("Station #{name}: #{list.length(initial)} tracks#{if live then ' (live)' else '' end}")
   {name=name, color=color, tracks=tracks, listeners=listeners, now=now,
-   replace=replace, live=live, fallback=fallback,
+   replace=replace, live=live, fallback=fallback, broadcast=false, on_air={false},
    elapsed=queue.elapsed, duration=queue.duration, playing=queue.is_ready,
    prev=prev, peek_next=peek_next}
+end
+
+# A broadcast station: plays what a source client (BUTT, ffmpeg, ...) sends to
+# /live/<name> with the POST token as its password; silence when nobody is sending.
+# Always hidden. Same record shape as make_station, so it shares the HTTP code.
+def make_broadcast(name, color, tracks, fallback) =
+  color = ref(color)
+  listeners = ref(0)
+  now = ref([])
+  prev = ref([])
+  on_air = ref(false)
+  # buffer: seconds held before playing; less = lower delay, more = rides out hiccups.
+  live = input.harbor(port=port, "live/#{name}", buffer=4., max=10.,
+    auth=fun (l) -> begin
+      ok = token_ok(l.password)
+      if not ok then log.important("Broadcast #{name}: refused #{l.address}") end
+      ok
+    end)
+  live.on_connect(synchronous=false, fun (_) -> begin
+    log.important("Broadcast #{name}: on air")
+    on_air := true
+  end)
+  live.on_disconnect(synchronous=false, fun () -> begin
+    log.important("Broadcast #{name}: off air")
+    on_air := false
+    now := []
+  end)
+  live.on_metadata(synchronous=false, fun (m) -> begin
+    cur = now()
+    if m["title"] != cur["title"] then prev := cur end
+    now := m
+  end)
+  src = mksafe(live)
+  out = output.harbor(
+    %ffmpeg(format="mp3", %audio(codec="libmp3lame", b="#{bitrate}k")),
+    port=port, mount="stream/#{name}", format="audio/mpeg", src)
+  out.on_connect(synchronous=false, fun (_) -> listeners := listeners() + 1)
+  out.on_disconnect(synchronous=false,
+    fun (_) -> listeners := if listeners() > 0 then listeners() - 1 else 0 end)
+  log.important("Station #{name}: broadcast")
+  {name=name, color=color, tracks=tracks, listeners=listeners, now=now,
+   replace=fun (_, _, _) -> (), live=true, fallback=fallback, broadcast=true,
+   on_air=on_air,
+   elapsed={-1.}, duration={-1.}, playing={false},
+   prev=prev, peek_next={[]}}
 end
 
 # [] or [station]
@@ -188,18 +236,20 @@ def find(name) =
   list.map(snd, list.filter(fun (kv) -> fst(kv) == name, stations()))
 end
 
-def save(name, color, tracks, live, fallback) =
+def save(name, color, tracks, live, fallback, broadcast) =
   file.write(data=json.stringify({name=name, color=color, tracks=tracks, live=live,
-    fallback=fallback}), "#{stations_dir}/#{name}.json")
+    fallback=fallback, broadcast=broadcast}), "#{stations_dir}/#{name}.json")
 end
 
 # Load saved stations.
 list.iter(fun (f) -> begin
     if string.contains(suffix=".json", f) then
       try
-        let (name, color, t, live, _, fb) = parse_post(file.contents("#{stations_dir}/#{f}"))
+        let (name, color, t, live, _, fb, bc) = parse_post(file.contents("#{stations_dir}/#{f}"))
         color = if valid_color(color) then color else random_color() end
-        stations := list.add((name, make_station(name, color, t, live, fb ?? [])), stations())
+        s = if bc then make_broadcast(name, color, ref(t), ref(fb ?? []))
+            else make_station(name, color, t, live, fb ?? []) end
+        stations := list.add((name, s), stations())
       catch err do
         log.severe("Skipping #{f}: #{err.message}")
       end
@@ -229,6 +279,7 @@ def info(s) =
   {name = s.name, color = s.color(), tracks = list.length(s.tracks()),
    listeners = s.listeners(), title = m["title"], artist = m["artist"],
    album = m["album"], hidden = s.live, elapsed = el, duration = du,
+   broadcast = s.broadcast, on_air = s.on_air(),
    previous = before, upcoming = after}
 end
 
@@ -254,6 +305,7 @@ harbor.http.register(port=port, method="GET", "/listen/:name", fun (_, res) ->
 # Body: {"name": "acdc", "color": "#8AFB17" (optional), "tracks": [...]}
 # Same name overwrites. A bare array means the station "main".
 # Live (jellytune): add "live": true, "start": <index of the song playing now>.
+# Broadcast: {"name": ..., "broadcast": true}, no tracks; then stream to /live/<name>.
 def set_playlist(req, res) =
   headers = list.map(fun (h) -> (string.case(lower=true, fst(h)), snd(h)), req.headers)
   auth = list.assoc(default="", "authorization", headers)
@@ -266,11 +318,11 @@ def set_playlist(req, res) =
     message(res, 403, "updates are only accepted from the local network")
   elsif token_md5 == "" then
     message(res, 403, "updates disabled (no token configured)")
-  elsif given == "" or string.digest(given) != token_md5 then
+  elsif not token_ok(given) then
     message(res, 401, "bad token")
   else
     try
-      let (name, color, t, live, start, fb) = parse_post(req.body())
+      let (name, color, t, live, start, fb, bc) = parse_post(req.body())
       if not valid_name(name) then
         error.raise(error.invalid, "name must be 1-40 of a-z, 0-9, - (got \"#{name}\")")
       end
@@ -278,7 +330,8 @@ def set_playlist(req, res) =
         error.raise(error.invalid, "color must be #RRGGBB (got \"#{color}\")")
       end
       # A live station may be emptied (it then plays its fallback); a playlist may not.
-      if list.length(t) == 0 and not live then error.raise(error.invalid, "no tracks") end
+      if list.length(t) == 0 and not live and not bc then error.raise(error.invalid, "no tracks") end
+      if bc and list.length(t) > 0 then error.raise(error.invalid, "a broadcast station has no tracks") end
       # Only web URLs: no file://, no other protocols or local paths.
       bad = list.filter(fun (x) -> not r/^https?:\/\/[^\s]+$/i.test(x.url),
         list.append(t, fb ?? []))
@@ -289,19 +342,26 @@ def set_playlist(req, res) =
       s = find(name)
       if list.length(s) > 0 then
         s = list.hd(s)
+        if bc != s.broadcast then
+          kind = if s.broadcast then "a broadcast" else "not a broadcast" end
+          error.raise(error.invalid, "#{name} is #{kind} station")
+        end
         if color != "" then s.color := color end
         s.replace(t, start, fb)
-        save(name, s.color(), t, s.live, s.fallback())
-        message(res, 200, "#{name}: replaced, #{list.length(t)} tracks, #{s.color()}" ^
+        save(name, s.color(), s.tracks(), s.live, s.fallback(), s.broadcast)
+        message(res, 200, if bc then "#{name}: broadcast, #{s.color()}" else
+          "#{name}: replaced, #{list.length(t)} tracks, #{s.color()}" ^
           (if s.live then ", #{list.length(s.fallback())} fallback"
-           else "; starts after the current song" end))
+           else "; starts after the current song" end) end)
       else
         c = if color != "" then color else random_color() end
-        s = make_station(name, c, t, live, fb ?? [])
-        if live then s.replace(t, start, null) end
+        s = if bc then make_broadcast(name, c, ref(t), ref(fb ?? []))
+            else make_station(name, c, t, live, fb ?? []) end
+        if live and not bc then s.replace(t, start, null) end
         stations := list.add((name, s), stations())
-        save(name, c, t, live, fb ?? [])
-        message(res, 201, "#{name}: created, #{list.length(t)} tracks, #{c}")
+        save(name, c, t, s.live, s.fallback(), bc)
+        message(res, 201, if bc then "#{name}: created, broadcast at /live/#{name}, #{c}"
+          else "#{name}: created, #{list.length(t)} tracks, #{c}" end)
       end
     catch err do
       message(res, 400, "bad playlist: #{err.message}")
