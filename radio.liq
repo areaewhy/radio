@@ -68,6 +68,21 @@ def token_ok(given) = token_md5 != "" and given != "" and string.digest(given) =
 # --- stations -------------------------------------------------------------
 stations = ref([])
 
+# Per-recording vote history: [{url, title, artist, album, plays, skips, ups}].
+# plays = times it started with someone listening; skips = consensus skips.
+def read_stats(f) =
+  if file.exists(f) then
+    try
+      let json.parse (l : [{url: string, title: string, artist: string, album: string,
+        plays: int, skips: int, ups: int}]) = file.contents(f)
+      l
+    catch _ do [] end
+  else [] end
+end
+
+# Played 3+ times and skipped on more than half of them: always passed over.
+def auto_skip(e) = e.plays >= 3 and 2 * e.skips > e.plays end
+
 def read_int(f) =
   if file.exists(f) then
     int_of_string(default=0, string.trim(file.contents(f)))
@@ -83,7 +98,40 @@ def make_station(name, color, initial, live, initial_fallback) =
   pos = ref(read_int(pos_file))
   listeners = ref(0)
   now = ref([])
-  votes = ref([])   # session ids voting to skip the current song; reset per song
+  # Session ids voting on the current song; reset per song.
+  downs = ref([])
+  ups = ref([])
+  counted = ref(false)   # the current song's play was counted
+  stats_file = "#{stations_dir}/#{name}.stats.json"
+  stats = ref(read_stats(stats_file))
+
+  def stat(u) =
+    e = list.filter(fun (x) -> x.url == u, stats())
+    if list.length(e) > 0 then [list.hd(e)] else [] end
+  end
+  def skipped_always(u) =
+    e = stat(u)
+    list.length(e) > 0 and auto_skip(list.hd(e))
+  end
+  # Add to a recording's counts (live stations keep none: their URLs may carry credentials).
+  def bump(m, dp, ds, du) =
+    if not live then
+      u = m["radio_url"]
+      e = stat(u)
+      p0 = if list.length(e) > 0 then list.hd(e).plays else 0 end
+      s0 = if list.length(e) > 0 then list.hd(e).skips else 0 end
+      u0 = if list.length(e) > 0 then list.hd(e).ups else 0 end
+      x = {url=u, title=m["title"], artist=m["artist"], album=m["album"],
+           plays=p0 + dp, skips=s0 + ds, ups=max(0, u0 + du)}
+      stats := list.add(x, list.filter(fun (y) -> y.url != u, stats()))
+      # A failed write (full disk, permissions) must not stop the vote or the skip.
+      try
+        file.write(data=json.stringify(stats()), stats_file)
+      catch err do
+        log.important("Station #{name}: can't save stats: #{err.message}")
+      end
+    end
+  end
 
   def set_pos(p) =
     pos := p
@@ -111,10 +159,18 @@ def make_station(name, color, initial, live, initial_fallback) =
         track_request(t)
       end
     elsif n == 0 then null
-    else
+    elsif live then
       t = list.nth(tracks(), pos() mod n)
-      set_pos(if live then pos() + 1 else (pos() + 1) mod n end)
+      set_pos(pos() + 1)
       track_request(t)
+    else
+      # Pass over recordings voted off often enough (all of them: play anyway).
+      def rec pick(tries) =
+        t = list.nth(tracks(), pos() mod n)
+        set_pos((pos() + 1) mod n)
+        if tries < n and skipped_always(t.url) then pick(tries + 1) else t end
+      end
+      track_request(pick(1))
     end
   end
 
@@ -128,7 +184,10 @@ def make_station(name, color, initial, live, initial_fallback) =
     cur = now()
     if m["radio_url"] != cur["radio_url"] then
       prev := cur
-      votes := []
+      downs := []
+      ups := []
+      counted := listeners() > 0
+      if counted() then bump(m, 1, 0, 0) end
     end
     now := m
   end)
@@ -183,30 +242,56 @@ def make_station(name, color, initial, live, initial_fallback) =
       end
     end
   end
-  # Consensus skip: more than half of the current listeners (at least 1 vote).
-  # Live stations mirror jellytune, so their songs can't be voted off.
+  # Thumbs: down is a skip vote, skipped once more than half of the current
+  # listeners vote down (at least 1); up is a tally and takes back that session's down.
+  # Live stations mirror jellytune, so their songs can't be voted on.
   def needed() = listeners() / 2 + 1 end
-  def vote_skip(sid, tid) =
+  def vote(sid, tid, kind) =
     m = now()
     if live then "unsupported"
     elsif not queue.is_ready() or m["radio_url"] == "" then "idle"
     elsif string.digest(m["radio_url"]) != tid then "changed"
+    elsif kind == "up" then
+      if not list.mem(sid, ups()) then
+        ups := list.add(sid, ups())
+        downs := list.filter(fun (x) -> x != sid, downs())
+        bump(m, 0, 0, 1)
+      end
+      "counted"
     else
-      if not list.mem(sid, votes()) then votes := list.add(sid, votes()) end
-      if list.length(votes()) >= needed() then
-        log.important("Station #{name}: skipped #{m['title']} (#{list.length(votes())} votes)")
-        votes := []
+      if list.mem(sid, ups()) then
+        ups := list.filter(fun (x) -> x != sid, ups())
+        bump(m, 0, 0, -1)
+      end
+      if not list.mem(sid, downs()) then downs := list.add(sid, downs()) end
+      if list.length(downs()) >= needed() then
+        log.important("Station #{name}: skipped #{m['title']} (#{list.length(downs())} votes)")
+        # A song that started to an empty room counts as played once it's skipped.
+        bump(m, if counted() then 0 else 1 end, 1, 0)
+        counted := true
+        downs := []
         queue.skip()
         "skipped"
       else "counted" end
     end
+  end
+  def autoskipped() =
+    list.map(fun (e) -> {title=e.title, artist=e.artist, album=e.album,
+                         plays=e.plays, skips=e.skips},
+      list.filter(auto_skip, stats()))
+  end
+  def counts() =
+    m = now()
+    e = stat(m["radio_url"])
+    if list.length(e) > 0 then (list.hd(e).plays, list.hd(e).skips) else (0, 0) end
   end
   log.important("Station #{name}: #{list.length(initial)} tracks#{if live then ' (live)' else '' end}")
   {name=name, color=color, tracks=tracks, listeners=listeners, now=now,
    replace=replace, live=live, fallback=fallback, broadcast=false, on_air={false},
    elapsed=queue.elapsed, duration=queue.duration, playing=queue.is_ready,
    prev=prev, peek_next=peek_next,
-   votes=votes, needed=needed, vote_skip=vote_skip}
+   downs=downs, ups=ups, needed=needed, vote=vote, autoskipped=autoskipped,
+   counts=counts}
 end
 
 # A broadcast station: plays what a source client (BUTT, ffmpeg, ...) sends to
@@ -252,7 +337,8 @@ def make_broadcast(name, color, tracks, fallback) =
    on_air=on_air,
    elapsed={-1.}, duration={-1.}, playing={false},
    prev=prev, peek_next={[]},
-   votes=ref([]), needed={1}, vote_skip=fun (_, _) -> "unsupported"}
+   downs=ref([]), ups=ref([]), needed={1}, vote=fun (_, _, _) -> "unsupported",
+   autoskipped={[]}, counts={(0, 0)}}
 end
 
 # [] or [station]
@@ -308,7 +394,8 @@ def info(s) =
    # the next song); a hash because a live station's URLs may carry credentials.
    track = if (m["radio_url"] ?? "") == "" then "" else string.digest(m["radio_url"]) end,
    can_skip = not s.live and not s.broadcast,
-   votes = list.length(s.votes()), needed = s.needed(),
+   downs = list.length(s.downs()), ups = list.length(s.ups()), needed = s.needed(),
+   plays = fst(s.counts()), skips = snd(s.counts()),
    previous = before, upcoming = after}
 end
 
@@ -325,25 +412,37 @@ harbor.http.register(port=port, method="GET", "/nowplaying/:name", fun (req, res
   else message(res, 404, "no such station") end
 end)
 
-# POST /skip/<name>  {"session": "<random id per browser session>", "track": "<info.track>"}
-# One vote per session; no token: anyone can vote, by design.
-harbor.http.register(port=port, method="POST", "/skip/:name", fun (req, res) -> begin
+# POST /vote/<name>  {"session": "<random id per browser session>", "track": "<info.track>",
+#                     "vote": "up" | "down"}
+# One vote per session per song; no token: anyone can vote, by design.
+harbor.http.register(port=port, method="POST", "/vote/:name", fun (req, res) -> begin
   s = find(list.assoc(default="", "name", req.query))
   if list.length(s) == 0 then message(res, 404, "no such station") else
     s = list.hd(s)
     try
-      let json.parse (v : {session: string, track: string}) = req.body()
+      let json.parse (v : {session: string, track: string, vote: string}) = req.body()
       if not r/^[A-Za-z0-9-]{8,64}$/.test(v.session) then
         error.raise(error.invalid, "session must be 8-64 of A-Z a-z 0-9 -")
       end
-      r = s.vote_skip(v.session, v.track)
+      if v.vote != "up" and v.vote != "down" then
+        error.raise(error.invalid, "vote must be up or down")
+      end
+      r = s.vote(v.session, v.track, v.vote)
       code = if r == "skipped" or r == "counted" then 200 elsif r == "changed" then 409 else 400 end
       send_json(res, code, json.stringify(
-        {result = r, votes = list.length(s.votes()), needed = s.needed()}))
+        {result = r, downs = list.length(s.downs()), ups = list.length(s.ups()),
+         needed = s.needed()}))
     catch err do
       message(res, 400, "bad vote: #{err.message}")
     end
   end
+end)
+
+# Recordings this station now always passes over (3+ plays, skipped on most).
+harbor.http.register(port=port, method="GET", "/autoskipped/:name", fun (req, res) -> begin
+  s = find(list.assoc(default="", "name", req.query))
+  if list.length(s) == 0 then message(res, 404, "no such station")
+  else send_json(res, 200, json.stringify(list.hd(s).autoskipped())) end
 end)
 
 harbor.http.register(port=port, method="GET", "/", fun (_, res) ->

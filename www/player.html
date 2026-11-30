@@ -26,9 +26,15 @@
            border: 2px solid var(--c); background: none; color: var(--c); }
   button.on { background: var(--c); color: #0b0b0b; }
   #viz { display: block; width: min(22rem, 80vw); height: 72px; margin: 0 auto 1.5rem; }
-  #skip { display: block; margin: 1rem auto 0; font-size: .85rem; padding: .4rem 1.2rem;
-          border-width: 1px; opacity: .8; }
-  #skip:disabled { opacity: .35; cursor: default; }
+  #thumbs { display: flex; gap: .6rem; justify-content: center; margin: 1rem auto 0; }
+  #thumbs button { font-size: .9rem; padding: .35rem 1.1rem; border-width: 1px; opacity: .85;
+                   font-variant-numeric: tabular-nums; }
+  #thumbs button.mine { background: var(--c); color: #0b0b0b; opacity: 1; }
+  #thumbs button:disabled { opacity: .35; cursor: default; }
+  #history { font-size: .75rem; opacity: .55; margin: .5rem 0 0; min-height: 1em; }
+  details { margin: 2rem auto 0; width: min(22rem, 80vw); text-align: left; font-size: .8rem; opacity: .7; }
+  details summary { cursor: pointer; color: var(--c); }
+  details ul { margin: .5rem 0 0; padding-left: 1.1rem; }
   input[type=range] { display: block; margin: 1.5rem auto 0; width: 12rem; accent-color: var(--c); }
 </style>
 </head>
@@ -48,8 +54,16 @@
   </dl>
   <canvas id="viz" aria-hidden="true"></canvas>
   <button id="play" type="button">Tune in</button>
-  <button id="skip" type="button" hidden>Skip</button>
+  <div id="thumbs" hidden>
+    <button id="up" type="button" aria-label="Thumbs up">👍</button>
+    <button id="down" type="button" aria-label="Thumbs down, vote to skip">👎</button>
+  </div>
+  <p id="history"></p>
   <input id="vol" type="range" min="0" max="1" step="0.05" value="0.8" aria-label="Volume">
+  <details id="auto" hidden>
+    <summary>Auto-skipped recordings</summary>
+    <ul id="autolist"></ul>
+  </details>
 </main>
 <audio id="audio" preload="none"></audio>
 <script>
@@ -94,28 +108,57 @@
     }
   }
 
-  // Consensus skip: one vote per browser session; the song is skipped once more
-  // than half of the current listeners vote. Votes name the song, so a late one
-  // doesn't land on the next song.
-  const skip = document.getElementById('skip');
+  // Thumbs: one vote per browser session per song. Down is a skip vote (skipped once
+  // more than half of the current listeners vote down); up is a tally and takes back
+  // your down. Votes name the song, so a late one doesn't land on the next song.
+  const thumbs = document.getElementById('thumbs');
+  const up = document.getElementById('up'), down = document.getElementById('down');
   const sid = sessionStorage.radioSid || (sessionStorage.radioSid = crypto.randomUUID());
-  let track = '', votedFor = '';
-  function showSkip(m) {
-    track = m.track || '';
-    skip.hidden = !m.can_skip || !track;
-    skip.disabled = audio.paused || votedFor === track;
-    skip.textContent = m.votes ? `Skip · ${m.votes}/${m.needed}` : 'Skip';
+  let track = '', mine = { track: '', vote: '' }, last = null;
+  function showThumbs(m) {
+    if (m) last = m;
+    m = last || {};
+    if (m.track !== track) { track = m.track || ''; loadAuto(); }
+    thumbs.hidden = !m.can_skip || !track;
+    const my = mine.track === track ? mine.vote : '';
+    up.classList.toggle('mine', my === 'up');
+    down.classList.toggle('mine', my === 'down');
+    up.disabled = audio.paused || my === 'up';        // only listeners vote
+    down.disabled = audio.paused || my === 'down';
+    up.textContent = '👍' + (m.ups ? ' ' + m.ups : '');
+    down.textContent = '👎' + (m.downs ? ` ${m.downs}/${m.needed}` : '');
+    document.getElementById('history').textContent = m.can_skip && m.plays
+      ? `played ${m.plays}× · skipped ${m.skips || 0}×` : '';
   }
-  skip.onclick = async () => {
-    votedFor = track; skip.disabled = true;
+  async function vote(kind) {
+    mine = { track, vote: kind };
+    showThumbs();
     try {
-      const r = await fetch('/skip/' + encodeURIComponent(name), { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: sid, track }) });
+      const r = await fetch('/vote/' + encodeURIComponent(name), { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session: sid, track, vote: kind }) });
       const v = await r.json();
-      if (v.result === 'counted') skip.textContent = `Skip · ${v.votes}/${v.needed}`;
+      if (v.result === 'counted' && last) { last.ups = v.ups; last.downs = v.downs; last.needed = v.needed; showThumbs(); }
     } catch { /* next poll shows the real count */ }
     setTimeout(refresh, 1200);
-  };
+  }
+  up.onclick = () => vote('up');
+  down.onclick = () => vote('down');
+
+  // Recordings the station now always passes over (3+ plays, skipped on most).
+  async function loadAuto() {
+    try {
+      const r = await fetch('/autoskipped/' + encodeURIComponent(name), { cache: 'no-store' });
+      const list = r.ok ? await r.json() : [];
+      const ul = document.getElementById('autolist');
+      ul.replaceChildren(...list.map(e => {
+        const li = document.createElement('li');
+        li.textContent = `${e.title || '?'} — ${e.album} (skipped ${e.skips} of ${e.plays})`;
+        return li;
+      }));
+      document.getElementById('auto').hidden = list.length === 0;
+    } catch { /* keep what's shown */ }
+  }
 
   // Live radio: Stop disconnects; Tune in rejoins wherever the broadcast is now.
   btn.onclick = () => {
@@ -128,7 +171,7 @@
       audio.pause(); audio.removeAttribute('src'); audio.load();
       btn.textContent = 'Tune in'; btn.classList.remove('on');
     }
-    skip.disabled = audio.paused || votedFor === track;   // only listeners vote
+    showThumbs();
   };
 
   async function refresh() {
@@ -147,7 +190,7 @@
       document.getElementById('prev').textContent = label(m.previous);
       document.getElementById('next').textContent = label(m.upcoming);
       document.getElementById('peek').hidden = !(m.previous?.title || m.upcoming?.title);
-      showSkip(m);
+      showThumbs(m);
       // Progress: the server's position, advanced locally between polls.
       song = m.duration > 0 && m.elapsed >= 0 ? { elapsed: m.elapsed, duration: m.duration, at: Date.now() } : null;
       tick();
@@ -155,7 +198,7 @@
       clearTimeout(poll);
       const left = song ? (song.duration - song.elapsed) * 1000 + 1500 : 10000;
       // Votes in progress: poll faster so everyone sees the count move.
-      poll = setTimeout(refresh, Math.max(1500, Math.min(m.votes ? 3000 : 10000, left)));
+      poll = setTimeout(refresh, Math.max(1500, Math.min(m.downs ? 3000 : 10000, left)));
       return;
     } catch { /* station offline; keep last value */ }
     clearTimeout(poll);

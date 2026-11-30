@@ -13,7 +13,8 @@ moment. Built on [Liquidsoap 2.4](https://www.liquidsoap.info/doc-2.4.6/)
 | `/nowplaying/<name>` | `{name, color, tracks, listeners, title, artist, album}` |
 | `/stations` | the same for every station, as a list |
 | `POST /playlist` | create or replace a station (`Authorization: Bearer <token>`) |
-| `POST /skip/<name>` | vote to skip the current song (`{"session", "track"}`; no token) |
+| `POST /vote/<name>` | thumbs up/down on the current song (`{"session", "track", "vote"}`; no token) |
+| `/autoskipped/<name>` | recordings the station now always passes over |
 | `/broadcast/<name>` | browser page that sends your audio to a broadcast station |
 | `/live/<name>` | source mount of a broadcast station (WebSocket or Icecast; password = token) |
 
@@ -31,11 +32,18 @@ Order = play order.
 
 - **Spectrum**: the bars under the song are drawn in the listener's browser (Web Audio
   `AnalyserNode`); the server does nothing extra.
-- **Consensus skip**: anyone tuned in can vote to skip the song playing. One vote per browser
-  session (an incognito window is another vote, by design); the song is skipped once **more than
-  half of the current listeners** have voted (at least 1, so a lone listener skips at once).
-  Votes name the song (`track`, a hash from `/nowplaying`), so a late vote can't skip the next
-  one, and they reset when the song changes. Not on live or broadcast stations.
+- **Thumbs**: anyone tuned in can vote 👍 or 👎 on the song playing, one vote per browser
+  session per song (an incognito window is another vote, by design). 👎 is a skip vote: the song
+  is skipped once **more than half of the current listeners** vote 👎 (at least 1, so a lone
+  listener skips at once). 👍 is a tally and takes back your 👎. Votes name the song (`track`, a
+  hash from `/nowplaying`), so a late vote can't land on the next song. Not on live or broadcast
+  stations.
+- **Auto-skip**: each recording (track URL) keeps `plays` (started with someone listening),
+  `skips` (consensus skips) and `ups` in `/data/stations/<name>.stats.json`. A recording played
+  **3+ times and skipped on more than half** of them is passed over from then on, and listed under
+  "Auto-skipped recordings" on the station page (read-only; to undo, edit or delete the stats
+  file and restart). Re-pushing a playlist keeps the history. If every track is auto-skipped,
+  the station plays them anyway.
 
 ## Stations
 
