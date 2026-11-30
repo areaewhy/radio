@@ -52,13 +52,13 @@ once (jellytune's "Radio: off"). Omit `fallback` to keep the last one sent.
 
 ### Broadcast stations (send audio from your computer)
 
-`{"name": "maniac-live", "broadcast": true}` (no tracks) makes a **broadcast** station: hidden
+`{"name": "radio-live", "broadcast": true}` (no tracks) makes a **broadcast** station: hidden
 like a live station, it plays whatever a source client sends to `/live/<name>`, and silence
 when nothing is connected. `/nowplaying` adds `on_air` and shows the title the client sends.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $(cat ~/.config/radio/token)" \
-  -d '{"name":"maniac-live","broadcast":true}' https://radio.example.com/playlist
+  -d '{"name":"radio-live","broadcast":true}' https://radio.example.com/playlist
 ```
 
 **Send from a browser:** open `/broadcast/<name>`, enter the token, press **Go live**. Nothing to
