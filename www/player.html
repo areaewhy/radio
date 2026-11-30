@@ -25,6 +25,10 @@
   button { font: inherit; font-size: 1.1rem; padding: .7rem 2.2rem; border-radius: 99px; cursor: pointer;
            border: 2px solid var(--c); background: none; color: var(--c); }
   button.on { background: var(--c); color: #0b0b0b; }
+  #viz { display: block; width: min(22rem, 80vw); height: 72px; margin: 0 auto 1.5rem; }
+  #skip { display: block; margin: 1rem auto 0; font-size: .85rem; padding: .4rem 1.2rem;
+          border-width: 1px; opacity: .8; }
+  #skip:disabled { opacity: .35; cursor: default; }
   input[type=range] { display: block; margin: 1.5rem auto 0; width: 12rem; accent-color: var(--c); }
 </style>
 </head>
@@ -42,7 +46,9 @@
     <dt>Before</dt><dd id="prev"></dd>
     <dt>Next</dt><dd id="next"></dd>
   </dl>
+  <canvas id="viz" aria-hidden="true"></canvas>
   <button id="play" type="button">Tune in</button>
+  <button id="skip" type="button" hidden>Skip</button>
   <input id="vol" type="range" min="0" max="1" step="0.05" value="0.8" aria-label="Volume">
 </main>
 <audio id="audio" preload="none"></audio>
@@ -54,9 +60,67 @@
   audio.volume = 0.8;
   document.getElementById('vol').oninput = e => audio.volume = e.target.value;
 
+  // Spectrum: the stream is same-origin, so Web Audio may read it. Built on the
+  // first Tune in (browsers only start audio after a click); all in the browser.
+  const viz = document.getElementById('viz'), g = viz.getContext('2d');
+  let analyser = null, bins = null;
+  function startViz() {
+    if (!analyser) {
+      const ctx = new AudioContext();
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.8;
+      ctx.createMediaElementSource(audio).connect(analyser);
+      analyser.connect(ctx.destination);
+      bins = new Uint8Array(analyser.frequencyBinCount);
+      requestAnimationFrame(draw);
+    }
+    analyser.context.resume();
+  }
+  function draw() {
+    requestAnimationFrame(draw);
+    const w = viz.width = viz.clientWidth * devicePixelRatio, h = viz.height = viz.clientHeight * devicePixelRatio;
+    g.clearRect(0, 0, w, h);
+    if (audio.paused) return;
+    analyser.getByteFrequencyData(bins);
+    // 48 bars on a log scale (~40 Hz to ~16 kHz), so bass doesn't take one sliver.
+    const n = 48, rate = analyser.context.sampleRate, hz = rate / analyser.fftSize;
+    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--c');
+    for (let i = 0; i < n; i++) {
+      const lo = Math.floor(40 * Math.pow(400, i / n) / hz), hi = Math.max(lo + 1, Math.floor(40 * Math.pow(400, (i + 1) / n) / hz));
+      let v = 0; for (let k = lo; k < hi && k < bins.length; k++) v = Math.max(v, bins[k]);
+      const bh = Math.max(1, (v / 255) * h), bw = w / n;
+      g.fillRect(i * bw + bw * .15, h - bh, bw * .7, bh);
+    }
+  }
+
+  // Consensus skip: one vote per browser session; the song is skipped once more
+  // than half of the current listeners vote. Votes name the song, so a late one
+  // doesn't land on the next song.
+  const skip = document.getElementById('skip');
+  const sid = sessionStorage.radioSid || (sessionStorage.radioSid = crypto.randomUUID());
+  let track = '', votedFor = '';
+  function showSkip(m) {
+    track = m.track || '';
+    skip.hidden = !m.can_skip || !track;
+    skip.disabled = audio.paused || votedFor === track;
+    skip.textContent = m.votes ? `Skip · ${m.votes}/${m.needed}` : 'Skip';
+  }
+  skip.onclick = async () => {
+    votedFor = track; skip.disabled = true;
+    try {
+      const r = await fetch('/skip/' + encodeURIComponent(name), { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: sid, track }) });
+      const v = await r.json();
+      if (v.result === 'counted') skip.textContent = `Skip · ${v.votes}/${v.needed}`;
+    } catch { /* next poll shows the real count */ }
+    setTimeout(refresh, 1200);
+  };
+
   // Live radio: Stop disconnects; Tune in rejoins wherever the broadcast is now.
   btn.onclick = () => {
     if (audio.paused) {
+      startViz();
       audio.src = '/stream/' + encodeURIComponent(name) + '?t=' + Date.now();
       audio.play();
       btn.textContent = 'Stop'; btn.classList.add('on');
@@ -64,6 +128,7 @@
       audio.pause(); audio.removeAttribute('src'); audio.load();
       btn.textContent = 'Tune in'; btn.classList.remove('on');
     }
+    skip.disabled = audio.paused || votedFor === track;   // only listeners vote
   };
 
   async function refresh() {
@@ -82,13 +147,15 @@
       document.getElementById('prev').textContent = label(m.previous);
       document.getElementById('next').textContent = label(m.upcoming);
       document.getElementById('peek').hidden = !(m.previous?.title || m.upcoming?.title);
+      showSkip(m);
       // Progress: the server's position, advanced locally between polls.
       song = m.duration > 0 && m.elapsed >= 0 ? { elapsed: m.elapsed, duration: m.duration, at: Date.now() } : null;
       tick();
       // Poll again right after this song should end so the next title shows promptly.
       clearTimeout(poll);
       const left = song ? (song.duration - song.elapsed) * 1000 + 1500 : 10000;
-      poll = setTimeout(refresh, Math.max(1500, Math.min(10000, left)));
+      // Votes in progress: poll faster so everyone sees the count move.
+      poll = setTimeout(refresh, Math.max(1500, Math.min(m.votes ? 3000 : 10000, left)));
       return;
     } catch { /* station offline; keep last value */ }
     clearTimeout(poll);

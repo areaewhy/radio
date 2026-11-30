@@ -13,6 +13,7 @@ moment. Built on [Liquidsoap 2.4](https://www.liquidsoap.info/doc-2.4.6/)
 | `/nowplaying/<name>` | `{name, color, tracks, listeners, title, artist, album}` |
 | `/stations` | the same for every station, as a list |
 | `POST /playlist` | create or replace a station (`Authorization: Bearer <token>`) |
+| `POST /skip/<name>` | vote to skip the current song (`{"session", "track"}`; no token) |
 | `/broadcast/<name>` | browser page that sends your audio to a broadcast station |
 | `/live/<name>` | source mount of a broadcast station (WebSocket or Icecast; password = token) |
 
@@ -25,6 +26,16 @@ python playlist.py shuffle acdc.json                                           #
 
 Playlist format: see `playlist.example.json` (`url` required; `title`, `artist`, `album` optional).
 Order = play order.
+
+## Player page
+
+- **Spectrum**: the bars under the song are drawn in the listener's browser (Web Audio
+  `AnalyserNode`); the server does nothing extra.
+- **Consensus skip**: anyone tuned in can vote to skip the song playing. One vote per browser
+  session (an incognito window is another vote, by design); the song is skipped once **more than
+  half of the current listeners** have voted (at least 1, so a lone listener skips at once).
+  Votes name the song (`track`, a hash from `/nowplaying`), so a late vote can't skip the next
+  one, and they reset when the song changes. Not on live or broadcast stations.
 
 ## Stations
 

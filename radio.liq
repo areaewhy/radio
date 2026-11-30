@@ -83,6 +83,7 @@ def make_station(name, color, initial, live, initial_fallback) =
   pos = ref(read_int(pos_file))
   listeners = ref(0)
   now = ref([])
+  votes = ref([])   # session ids voting to skip the current song; reset per song
 
   def set_pos(p) =
     pos := p
@@ -125,7 +126,10 @@ def make_station(name, color, initial, live, initial_fallback) =
   prev = ref([])
   src.on_metadata(synchronous=false, fun (m) -> begin
     cur = now()
-    if m["radio_url"] != cur["radio_url"] then prev := cur end
+    if m["radio_url"] != cur["radio_url"] then
+      prev := cur
+      votes := []
+    end
     now := m
   end)
 
@@ -179,11 +183,30 @@ def make_station(name, color, initial, live, initial_fallback) =
       end
     end
   end
+  # Consensus skip: more than half of the current listeners (at least 1 vote).
+  # Live stations mirror jellytune, so their songs can't be voted off.
+  def needed() = listeners() / 2 + 1 end
+  def vote_skip(sid, tid) =
+    m = now()
+    if live then "unsupported"
+    elsif not queue.is_ready() or m["radio_url"] == "" then "idle"
+    elsif string.digest(m["radio_url"]) != tid then "changed"
+    else
+      if not list.mem(sid, votes()) then votes := list.add(sid, votes()) end
+      if list.length(votes()) >= needed() then
+        log.important("Station #{name}: skipped #{m['title']} (#{list.length(votes())} votes)")
+        votes := []
+        queue.skip()
+        "skipped"
+      else "counted" end
+    end
+  end
   log.important("Station #{name}: #{list.length(initial)} tracks#{if live then ' (live)' else '' end}")
   {name=name, color=color, tracks=tracks, listeners=listeners, now=now,
    replace=replace, live=live, fallback=fallback, broadcast=false, on_air={false},
    elapsed=queue.elapsed, duration=queue.duration, playing=queue.is_ready,
-   prev=prev, peek_next=peek_next}
+   prev=prev, peek_next=peek_next,
+   votes=votes, needed=needed, vote_skip=vote_skip}
 end
 
 # A broadcast station: plays what a source client (BUTT, ffmpeg, ...) sends to
@@ -228,7 +251,8 @@ def make_broadcast(name, color, tracks, fallback) =
    replace=fun (_, _, _) -> (), live=true, fallback=fallback, broadcast=true,
    on_air=on_air,
    elapsed={-1.}, duration={-1.}, playing={false},
-   prev=prev, peek_next={[]}}
+   prev=prev, peek_next={[]},
+   votes=ref([]), needed={1}, vote_skip=fun (_, _) -> "unsupported"}
 end
 
 # [] or [station]
@@ -280,6 +304,11 @@ def info(s) =
    listeners = s.listeners(), title = m["title"], artist = m["artist"],
    album = m["album"], hidden = s.live, elapsed = el, duration = du,
    broadcast = s.broadcast, on_air = s.on_air(),
+   # Opaque id of the playing song (a skip vote names it, so a late vote can't hit
+   # the next song); a hash because a live station's URLs may carry credentials.
+   track = if (m["radio_url"] ?? "") == "" then "" else string.digest(m["radio_url"]) end,
+   can_skip = not s.live and not s.broadcast,
+   votes = list.length(s.votes()), needed = s.needed(),
    previous = before, upcoming = after}
 end
 
@@ -294,6 +323,27 @@ harbor.http.register(port=port, method="GET", "/nowplaying/:name", fun (req, res
   s = find(list.assoc(default="", "name", req.query))
   if list.length(s) > 0 then send_json(res, 200, json.stringify(info(list.hd(s))))
   else message(res, 404, "no such station") end
+end)
+
+# POST /skip/<name>  {"session": "<random id per browser session>", "track": "<info.track>"}
+# One vote per session; no token: anyone can vote, by design.
+harbor.http.register(port=port, method="POST", "/skip/:name", fun (req, res) -> begin
+  s = find(list.assoc(default="", "name", req.query))
+  if list.length(s) == 0 then message(res, 404, "no such station") else
+    s = list.hd(s)
+    try
+      let json.parse (v : {session: string, track: string}) = req.body()
+      if not r/^[A-Za-z0-9-]{8,64}$/.test(v.session) then
+        error.raise(error.invalid, "session must be 8-64 of A-Z a-z 0-9 -")
+      end
+      r = s.vote_skip(v.session, v.track)
+      code = if r == "skipped" or r == "counted" then 200 elsif r == "changed" then 409 else 400 end
+      send_json(res, code, json.stringify(
+        {result = r, votes = list.length(s.votes()), needed = s.needed()}))
+    catch err do
+      message(res, 400, "bad vote: #{err.message}")
+    end
+  end
 end)
 
 harbor.http.register(port=port, method="GET", "/", fun (_, res) ->
