@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Broadcast</title>
+<style>
+  :root { --c: #8AFB17; color-scheme: dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; color: #f4f4f4;
+         background: radial-gradient(ellipse at top, color-mix(in srgb, var(--c) 35%, #000) 0%, #0b0b0b 70%); }
+  main { padding: 2rem; width: min(26rem, 90vw); }
+  h1 { font-size: .9rem; letter-spacing: .25em; text-transform: uppercase; color: var(--c); margin: 0 0 1.5rem; text-align: center; }
+  label { display: block; font-size: .75rem; letter-spacing: .12em; text-transform: uppercase; opacity: .7; margin: 1rem 0 .35rem; }
+  input[type=password], input[type=text], select { width: 100%; box-sizing: border-box; font: inherit; padding: .5rem .6rem;
+         border-radius: 6px; border: 1px solid #444; background: #111; color: inherit; }
+  .row { display: flex; gap: 1rem; }
+  .row label { text-transform: none; letter-spacing: 0; font-size: .9rem; opacity: .9; display: flex; gap: .35rem; align-items: center; margin: .2rem 0; }
+  .check { text-transform: none !important; letter-spacing: 0 !important; display: flex !important; gap: .4rem; align-items: center; }
+  button { font: inherit; font-size: 1.1rem; padding: .7rem 2.2rem; border-radius: 99px; cursor: pointer;
+           border: 2px solid var(--c); background: none; color: var(--c); display: block; margin: 1.75rem auto 0; }
+  button.on { background: var(--c); color: #0b0b0b; }
+  button:disabled { opacity: .4; cursor: default; }
+  #meter { height: 6px; border-radius: 3px; background: #333; overflow: hidden; margin-top: 1.25rem; }
+  #level { height: 100%; width: 0; background: var(--c); transition: width .1s linear; }
+  #status { text-align: center; min-height: 1.4em; margin: 1rem 0 0; opacity: .85; }
+  #status.err { color: #ff7b7b; opacity: 1; }
+  .hint { font-size: .8rem; opacity: .6; margin: .4rem 0 0; }
+  a { color: var(--c); }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="name">&nbsp;</h1>
+
+  <label for="token">Token</label>
+  <input id="token" type="password" autocomplete="current-password">
+  <label class="check"><input id="remember" type="checkbox"> Remember on this computer</label>
+
+  <label>Source</label>
+  <div class="row">
+    <label><input type="radio" name="mode" value="share" checked> Screen / tab audio</label>
+    <label><input type="radio" name="mode" value="device"> Input device</label>
+  </div>
+  <p class="hint" id="share-hint">Chrome/Edge: pick <b>Entire screen</b> and tick <b>Share system audio</b>
+    for everything you hear (Windows), or a tab with <b>Share tab audio</b>. Only the sound is sent.</p>
+  <div id="device-box" hidden>
+    <select id="device"></select>
+    <p class="hint">Any recording device: an audio interface, "Stereo Mix", or a virtual cable. Works in Firefox too.</p>
+  </div>
+
+  <label for="song">Now playing (optional)</label>
+  <input id="song" type="text" placeholder="Artist - Title">
+
+  <div id="meter"><div id="level"></div></div>
+  <button id="go" type="button">Go live</button>
+  <p id="status"></p>
+  <p class="hint" style="text-align:center">Listen at <a id="listen" href="#"></a></p>
+</main>
+<script>
+  const name = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop() || '');
+  const $ = id => document.getElementById(id);
+  $('name').textContent = 'Broadcast · ' + name;
+  $('listen').href = '/listen/' + encodeURIComponent(name);
+  $('listen').textContent = location.host + '/listen/' + name;
+
+  // Token: kept for this tab only unless "remember" is ticked.
+  const saved = localStorage.getItem('radio-token');
+  $('token').value = saved || sessionStorage.getItem('radio-token') || '';
+  $('remember').checked = !!saved;
+  function keepToken() {
+    const t = $('token').value.trim();
+    sessionStorage.setItem('radio-token', t);
+    if ($('remember').checked) localStorage.setItem('radio-token', t); else localStorage.removeItem('radio-token');
+  }
+
+  const mode = () => document.querySelector('input[name=mode]:checked').value;
+  document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
+    $('device-box').hidden = mode() !== 'device';
+    $('share-hint').hidden = mode() !== 'share';
+    if (mode() === 'device') listDevices();
+  });
+
+  // Device labels are only visible after the page has had microphone permission once.
+  async function listDevices() {
+    let devs = await navigator.mediaDevices.enumerateDevices();
+    if (devs.some(d => d.kind === 'audioinput' && !d.label)) {
+      try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); } catch {}
+      devs = await navigator.mediaDevices.enumerateDevices();
+    }
+    const sel = $('device'), keep = sel.value || localStorage.getItem('radio-device');
+    sel.replaceChildren(...devs.filter(d => d.kind === 'audioinput').map(d => {
+      const o = document.createElement('option');
+      o.value = d.deviceId; o.textContent = d.label || 'Device ' + d.deviceId.slice(0, 6);
+      return o;
+    }));
+    if (keep && [...sel.options].some(o => o.value === keep)) sel.value = keep;
+  }
+
+  // Music, not a call: no echo cancellation, noise suppression or auto gain.
+  const raw = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+
+  async function capture() {
+    if (mode() === 'device') {
+      localStorage.setItem('radio-device', $('device').value);
+      return navigator.mediaDevices.getUserMedia({ audio: { ...raw, deviceId: { exact: $('device').value } } });
+    }
+    // Chrome needs video in the request; it is dropped right away and never sent.
+    const s = await navigator.mediaDevices.getDisplayMedia({
+      video: true, audio: { ...raw, suppressLocalAudioPlayback: false },
+      systemAudio: 'include', selfBrowserSurface: 'exclude', monitorTypeSurfaces: 'include' });
+    s.getVideoTracks().forEach(t => { t.stop(); s.removeTrack(t); });
+    if (!s.getAudioTracks().length) throw new Error('No audio in that share: tick "Share system audio" / "Share tab audio".');
+    return s;
+  }
+
+  const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm']
+    .find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
+
+  let stream = null, ws = null, rec = null, live = false, retry = 0, meterCtx = null;
+
+  function status(msg, err) { $('status').textContent = msg; $('status').className = err ? 'err' : ''; }
+
+  // One connection = one WebSocket + one recorder (each new connection needs a fresh
+  // WebM header). Protocol: Liquidsoap harbor's webcast.js one: JSON hello with the
+  // credentials, then binary media chunks, JSON metadata whenever the song changes.
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/live/${encodeURIComponent(name)}`, 'webcast');
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'hello', data: {
+        mime, user: 'source', password: $('token').value.trim(), name } }));
+      rec = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 160000 });
+      rec.ondataavailable = e => { if (e.data.size && ws?.readyState === 1) ws.send(e.data); };
+      rec.start(250);
+      sendSong();
+      retry = 0;
+      status('On air');
+    };
+    ws.onclose = e => {
+      if (rec && rec.state !== 'inactive') rec.stop();
+      rec = null;
+      if (!live) return;
+      if (/auth/i.test(e.reason)) { stop(); status('Wrong token.', true); return; }
+      retry = Math.min(retry + 1, 5);
+      status(`Connection lost (${e.code}${e.reason ? ': ' + e.reason : ''}); retrying…`, true);
+      setTimeout(() => live && connect(), retry * 2000);
+    };
+  }
+
+  function sendSong() {
+    if (ws?.readyState !== 1) return;
+    const s = $('song').value.trim(), i = s.indexOf(' - ');
+    const data = i > 0 ? { artist: s.slice(0, i), title: s.slice(i + 3) } : { title: s };
+    ws.send(JSON.stringify({ type: 'metadata', data }));
+  }
+  $('song').onchange = sendSong;
+
+  function meter() {
+    meterCtx = new AudioContext();
+    const a = meterCtx.createAnalyser(); a.fftSize = 512;
+    meterCtx.createMediaStreamSource(stream).connect(a);
+    const buf = new Float32Array(a.fftSize);
+    // A timer, not requestAnimationFrame: this tab usually sits in the background.
+    const t = setInterval(() => {
+      if (!live) { clearInterval(t); $('level').style.width = 0; return; }
+      a.getFloatTimeDomainData(buf);
+      const peak = buf.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+      $('level').style.width = Math.min(100, peak * 100).toFixed(0) + '%';
+    }, 100);
+  }
+
+  async function start() {
+    if (!mime) { status('This browser cannot record audio (MediaRecorder).', true); return; }
+    if (!$('token').value.trim()) { status('Enter the token.', true); return; }
+    keepToken();
+    try { stream = await capture(); } catch (e) { status(e.message || String(e), true); return; }
+    stream.getAudioTracks()[0].onended = () => { stop(); status('Sharing stopped.'); };
+    live = true;
+    $('go').textContent = 'Stop'; $('go').classList.add('on');
+    status('Connecting…');
+    meter();
+    connect();
+  }
+
+  function stop() {
+    live = false;
+    if (rec && rec.state !== 'inactive') rec.stop();
+    ws?.close(); ws = null;
+    stream?.getTracks().forEach(t => t.stop()); stream = null;
+    meterCtx?.close(); meterCtx = null;
+    $('go').textContent = 'Go live'; $('go').classList.remove('on');
+    status('Off air');
+  }
+
+  $('go').onclick = () => live ? stop() : start();
+  addEventListener('beforeunload', e => { if (live) e.preventDefault(); });
+
+  fetch('/nowplaying/' + encodeURIComponent(name), { cache: 'no-store' }).then(r => r.json()).then(m => {
+    document.documentElement.style.setProperty('--c', m.color);
+    if (!m.broadcast) { status('Not a broadcast station.', true); $('go').disabled = true; }
+  }).catch(() => { status('No such station.', true); $('go').disabled = true; });
+</script>
+</body>
+</html>

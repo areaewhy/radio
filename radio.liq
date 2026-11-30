@@ -300,6 +300,9 @@ harbor.http.register(port=port, method="GET", "/", fun (_, res) ->
   res.html(file.contents("#{www_dir}/index.html")))
 harbor.http.register(port=port, method="GET", "/listen/:name", fun (_, res) ->
   res.html(file.contents("#{www_dir}/player.html")))
+# Sender page for a broadcast station; the token is entered in the page, not here.
+harbor.http.register(port=port, method="GET", "/broadcast/:name", fun (_, res) ->
+  res.html(file.contents("#{www_dir}/broadcast.html")))
 
 # POST /playlist  Authorization: Bearer <token>
 # Body: {"name": "acdc", "color": "#8AFB17" (optional), "tracks": [...]}

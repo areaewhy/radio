@@ -13,7 +13,8 @@ moment. Built on [Liquidsoap 2.4](https://www.liquidsoap.info/doc-2.4.6/)
 | `/nowplaying/<name>` | `{name, color, tracks, listeners, title, artist, album}` |
 | `/stations` | the same for every station, as a list |
 | `POST /playlist` | create or replace a station (`Authorization: Bearer <token>`) |
-| `/live/<name>` | Icecast source mount of a broadcast station (password = token) |
+| `/broadcast/<name>` | browser page that sends your audio to a broadcast station |
+| `/live/<name>` | source mount of a broadcast station (WebSocket or Icecast; password = token) |
 
 ## Building playlists
 
@@ -60,32 +61,31 @@ curl -X POST -H "Authorization: Bearer $(cat ~/.config/radio/token)" \
   -d '{"name":"maniac-live","broadcast":true}' https://radio.example.com/playlist
 ```
 
-Source client settings ([BUTT](https://danielnoethen.de/butt/), Mixxx, ffmpeg, ...): server type
-**Icecast**, mount `/live/<name>`, user `source`, **password = your POST token**, no TLS.
+**Send from a browser:** open `/broadcast/<name>`, enter the token, press **Go live**. Nothing to
+install; it sends over a WebSocket, which passes through Cloudflare live.
 
-**Not through the normal Cloudflare hostname**: Cloudflare holds an HTTP upload until it ends,
-so listeners hear silence. Use a TCP route through the same tunnel instead
+| Source | Chrome / Edge | Firefox |
+|---|---|---|
+| **Screen / tab audio**: *Entire screen* + *Share system audio* = everything you hear (Windows, ChromeOS); a tab + *Share tab audio* = that tab | yes | no |
+| **Input device**: audio interface, *Stereo Mix*, a virtual cable | yes | yes |
+
+Only the sound is sent (the screen video is dropped at once). Keep the tab open; the page
+reconnects by itself after a network drop. With *Entire screen*, notifications and calls go out
+too, and listening to your own station on the same computer echoes it back out.
+[getDisplayMedia](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getDisplayMedia),
+[getUserMedia](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia).
+
+**Or an Icecast source client** ([BUTT](https://danielnoethen.de/butt/), Mixxx, ffmpeg): mount
+`/live/<name>`, user `source`, **password = your POST token**. Not through the normal Cloudflare
+hostname: Cloudflare holds an HTTP upload until it ends, so listeners hear silence. Either send on
+the box itself (`127.0.0.1:8688`) or add a TCP route through the tunnel
 ([docs](https://developers.cloudflare.com/cloudflare-one/applications/non-http/cloudflared-authentication/arbitrary-tcp/)):
+a public hostname `live.<yourdomain>` -> `TCP` `radio:8000` (or `localhost:8688`), then on the
+sending computer `cloudflared access tcp --hostname live.<yourdomain> --url 127.0.0.1:8005` and
+point the client at `127.0.0.1:8005`, no TLS.
 
-1. In the tunnel, add a public hostname `live.<yourdomain>` -> service `TCP` `radio:8000`
-   (or `localhost:8688` for a cloudflared on the host).
-2. On the sending computer: `cloudflared access tcp --hostname live.<yourdomain> --url 127.0.0.1:8005`
-   (leave it running; it carries the stream over the tunnel, encrypted).
-3. In BUTT: server `127.0.0.1`, port `8005`.
-
-On the box itself, skip 1-2 and use `127.0.0.1:8688`. A station's kind can't
-change: a POST with tracks to a broadcast name (or `broadcast` to a playlist name) is refused.
-Rotating the token means updating the source client's password too.
-
-To send what you're hearing on Windows: install [VB-Cable](https://vb-audio.com/Cable/), set the
-app's (or the system's) output to *CABLE Input*, pick *CABLE Output* as BUTT's input, and in Sound
-settings > Recording > CABLE Output > Listen, tick *Listen to this device* so you still hear it.
-
-```sh
-# quick test without BUTT (password URL-encoded)
-ffmpeg -re -f lavfi -i sine=frequency=440 -c:a libmp3lame -b:a 128k -content_type audio/mpeg \
-  -f mp3 "icecast://source:<token>@127.0.0.1:8688/live/maniac-live"
-```
+A station's kind can't change: a POST with tracks to a broadcast name (or `broadcast` to a
+playlist name) is refused. Rotating the token means re-entering it on the broadcast page / client.
 
 Source-server load: a station **only fetches tracks while someone is listening**. Idle, it
 finishes what it already downloaded and plays silence; the first listener starts it again
