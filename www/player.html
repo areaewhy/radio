@@ -123,8 +123,8 @@
     const my = mine.track === track ? mine.vote : '';
     up.classList.toggle('mine', my === 'up');
     down.classList.toggle('mine', my === 'down');
-    up.disabled = audio.paused || my === 'up';        // only listeners vote
-    down.disabled = audio.paused || my === 'down';
+    up.disabled = !wanted || my === 'up';        // only listeners vote
+    down.disabled = !wanted || my === 'down';
     up.textContent = '👍' + (m.ups ? ' ' + m.ups : '');
     down.textContent = '👎' + (m.downs ? ` ${m.downs}/${m.needed}` : '');
     document.getElementById('history').textContent = m.can_skip && m.plays
@@ -160,19 +160,66 @@
     } catch { /* keep what's shown */ }
   }
 
-  // Live radio: Stop disconnects; Tune in rejoins wherever the broadcast is now.
-  btn.onclick = () => {
-    if (audio.paused) {
-      startViz();
-      audio.src = '/stream/' + encodeURIComponent(name) + '?t=' + Date.now();
-      audio.play();
-      btn.textContent = 'Stop'; btn.classList.add('on');
-    } else {
-      audio.pause(); audio.removeAttribute('src'); audio.load();
-      btn.textContent = 'Tune in'; btn.classList.remove('on');
-    }
+  // Live radio: Stop disconnects; Tune in rejoins wherever the station is now.
+  // While tuned in, the page keeps itself connected and in sync:
+  //  - the stream drops (server update, network): reconnect, backing off to 10 s;
+  //  - no audio progress for 8 s (stalled): reconnect;
+  //  - more than 15 s of audio buffered behind live: reconnect to catch up;
+  //  - paused from outside the page (OS media keys, lock screen, headset): treated
+  //    as Stop, so resuming rejoins live instead of playing a stale buffer.
+  let wanted = false, retry = 0, retryTimer = 0, lastTime = 0, lastMove = 0, ours = false;
+  function connect() {
+    clearTimeout(retryTimer);
+    ours = true;   // the pause/load below is ours, not the OS's
+    audio.src = '/stream/' + encodeURIComponent(name) + '?t=' + Date.now();
+    audio.play().catch(() => {}).finally(() => { ours = false; });
+    lastMove = Date.now(); lastTime = 0;
+  }
+  function reconnect(why) {
+    if (!wanted || retryTimer) return;
+    btn.textContent = 'Reconnecting…';
+    const wait = Math.min(10000, 1000 * 2 ** retry++);
+    retryTimer = setTimeout(() => { retryTimer = 0; connect(); }, wait);
+    console.debug('radio: reconnect in', wait, 'ms:', why);
+  }
+  function start() {
+    wanted = true; retry = 0;
+    startViz();
+    connect();
+    btn.textContent = 'Stop'; btn.classList.add('on');
     showThumbs();
-  };
+  }
+  function stop() {
+    wanted = false;
+    clearTimeout(retryTimer); retryTimer = 0;
+    ours = true; audio.pause(); audio.removeAttribute('src'); audio.load(); ours = false;
+    btn.textContent = 'Tune in'; btn.classList.remove('on');
+    showThumbs();
+  }
+  btn.onclick = () => wanted ? stop() : start();
+  audio.addEventListener('playing', () => {
+    retry = 0;
+    if (wanted) btn.textContent = 'Stop';
+  });
+  audio.addEventListener('error', () => reconnect('error'));
+  audio.addEventListener('ended', () => reconnect('ended'));   // a live stream only ends when it drops
+  // A dropped stream also fires 'pause' (just before 'ended'/'error'): check after those.
+  audio.addEventListener('pause', () => {
+    if (ours) return;
+    setTimeout(() => { if (wanted && !retryTimer && audio.paused && !audio.error && !audio.ended) stop(); }, 0);
+  });
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.setActionHandler('play', start);
+    navigator.mediaSession.setActionHandler('pause', stop);
+    navigator.mediaSession.setActionHandler('stop', stop);
+  }
+  setInterval(() => {
+    if (!wanted || retryTimer) return;
+    if (audio.currentTime !== lastTime) { lastTime = audio.currentTime; lastMove = Date.now(); }
+    else if (Date.now() - lastMove > 8000) return reconnect('stalled');
+    const b = audio.buffered;
+    if (b.length && b.end(b.length - 1) - audio.currentTime > 15) reconnect('behind live');
+  }, 2000);
 
   async function refresh() {
     try {

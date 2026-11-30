@@ -32,6 +32,11 @@ Order = play order.
 
 - **Spectrum**: the bars under the song are drawn in the listener's browser (Web Audio
   `AnalyserNode`); the server does nothing extra.
+- **Stays connected**: while tuned in, the page reconnects by itself when the stream drops
+  (a server update or restart: listeners hear a few seconds of silence, no click needed), when
+  audio stalls for 8 s, or when it falls more than 15 s behind live. Pausing from outside the
+  page (media keys, lock screen, headset) counts as Stop, so resuming rejoins live. Other players
+  (VLC, ...) reconnect only if they do so themselves.
 - **Thumbs**: anyone tuned in can vote 👍 or 👎 on the song playing, one vote per browser
   session per song (an incognito window is another vote, by design). 👎 is a skip vote: the song
   is skipped once **more than half of the current listeners** vote 👎 (at least 1, so a lone
