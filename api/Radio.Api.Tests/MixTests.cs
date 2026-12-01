@@ -1,0 +1,317 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using Radio.Api;
+
+namespace Radio.Api.Tests;
+
+public sealed class MixTests : IDisposable
+{
+    readonly string dir = Path.Combine(Path.GetTempPath(), "radio-mix-" + Guid.NewGuid().ToString("N"));
+    readonly FakeAudio audio = new();
+
+    StationStore NewStore()
+    {
+        var s = new StationStore(dir, audio, NullLogger<StationStore>.Instance);
+        s.Load();
+        return s;
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+    }
+
+    static Track T(string n, string artist = "", string album = "") => new($"https://x/{n}.mp3", n, artist, album);
+
+    static PlaylistPost Src(string name, params Track[] t) => new(name, "", [.. t], false, 0, null, false);
+
+    static PlaylistPost Live(string name, params Track[] t) => new(name, "", [.. t], true, 0, null, false);
+
+    static PlaylistPost Mix(string name, MixSpec? spec = null) =>
+        new(name, "", [], false, 0, null, false, spec ?? new MixSpec(null, null, null, null, null, null));
+
+    static MixSpec Spec(string[]? stations = null, int? lo = null, int? hi = null,
+        string? artist = null, string? album = null, string? title = null) =>
+        new(stations is null ? null : [.. stations], lo, hi, artist, album, title);
+
+    static async Task<List<string>> Draw(StationStore s, string mix, int n)
+    {
+        var got = new List<string>();
+        for (int i = 0; i < n; i++) got.Add((await s.Next(mix))?.Title ?? "<null>");
+        return got;
+    }
+
+    // ---- ParsePost ----------------------------------------------------------------
+
+    [Fact]
+    public void ParsePost_reads_a_mix()
+    {
+        var p = StationStore.ParsePost("""
+            {"name":"classic","mix":{"stations":["Yes"," genesis"],"years":[null,1979],"artist":"^Yes$","album":"a","title":"(?i)t"}}
+            """);
+        Assert.Equal(["yes", "genesis"], p.Mix!.Stations);
+        Assert.Null(p.Mix.MinYear);
+        Assert.Equal(1979, p.Mix.MaxYear);
+        Assert.Equal("^Yes$", p.Mix.Artist);
+        Assert.Empty(p.Tracks);
+    }
+
+    [Fact]
+    public void ParsePost_empty_mix_is_a_mix_of_everything()
+    {
+        var p = StationStore.ParsePost("""{"name":"all","mix":{}}""");
+        Assert.NotNull(p.Mix);
+        Assert.Null(p.Mix.Stations);
+    }
+
+    [Theory]
+    [InlineData("""{"name":"m","mix":{},"tracks":[]}""")]
+    [InlineData("""{"name":"m","mix":{},"live":true}""")]
+    [InlineData("""{"name":"m","mix":{},"broadcast":true}""")]
+    [InlineData("""{"name":"m","mix":{},"fallback":[]}""")]
+    [InlineData("""{"name":"m","mix":{"artist":"(unclosed"}}""")]
+    [InlineData("""{"name":"m","mix":{"years":[1970]}}""")]
+    [InlineData("""{"name":"m","mix":{"years":[1970,1980,1990]}}""")]
+    [InlineData("""{"name":"m","mix":{"years":["1970",null]}}""")]
+    [InlineData("""{"name":"m","mix":{"years":[1.5,null]}}""")]
+    [InlineData("""{"name":"m","mix":{"years":1970}}""")]
+    [InlineData("""{"name":"m","mix":{"years":[1980,1970]}}""")]
+    [InlineData("""{"name":"m","mix":{"stations":"yes"}}""")]
+    [InlineData("""{"name":"m","mix":{"stations":[1]}}""")]
+    [InlineData("""{"name":"m","mix":{"artist":5}}""")]
+    [InlineData("""{"name":"m","mix":[]}""")]
+    public void ParsePost_rejects_bad_mix(string body)
+    {
+        var e = Assert.Throws<FormatException>(() => StationStore.ParsePost(body));
+        Assert.False(string.IsNullOrWhiteSpace(e.Message));
+    }
+
+    [Fact]
+    public void ParsePost_without_mix_is_unchanged()
+    {
+        Assert.Null(StationStore.ParsePost("""{"name":"a","tracks":[{"url":"https://x/a.mp3"}]}""").Mix);
+    }
+
+    // ---- year parsing -------------------------------------------------------------
+
+    [Theory]
+    [InlineData("London-05-24-75", 1975)]
+    [InlineData("Paris-1-2-03", 2003)]
+    [InlineData("Live-12-31-49", 2049)]
+    [InlineData("Live-12-31-50", 1950)]
+    [InlineData("1971 Demos", 1971)]
+    [InlineData("2004", 2004)]
+    [InlineData("73 Soundboards", 1973)]
+    [InlineData("70s Demos", 1970)]
+    [InlineData("05 Rarities", 2005)]
+    public void Year_is_derived_from_album(string album, int year) => Assert.Equal(year, MixYear.FromAlbum(album));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Close to the Edge")]
+    [InlineData("12345 Thing")]
+    [InlineData("73Soundboards")]
+    [InlineData("Best of 1971")]
+    public void Year_unparseable(string? album) => Assert.Null(MixYear.FromAlbum(album));
+
+    // ---- selection ----------------------------------------------------------------
+
+    [Fact]
+    public async Task Picks_only_from_named_eligible_stations()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("yes", T("y1"), T("y2")));
+        await s.Upsert(Src("other", T("o1")));
+        await s.Upsert(Live("live1", T("l1")));
+        await s.Upsert(new PlaylistPost("mic", "", [], false, 0, null, true));
+        await s.Upsert(Mix("m2"));
+        await s.Upsert(Mix("m1", Spec(["yes", "live1", "mic", "m2", "ghost"])));
+
+        var got = await Draw(s, "m1", 40);
+        Assert.All(got, g => Assert.StartsWith("y", g));
+        Assert.Contains("y1", got);
+        Assert.Contains("y2", got);
+    }
+
+    [Fact]
+    public async Task All_eligible_when_stations_omitted_excluding_live_broadcast_mix_and_self()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1")));
+        await s.Upsert(Src("b", T("b1")));
+        await s.Upsert(Live("live1", T("l1")));
+        await s.Upsert(new PlaylistPost("mic", "", [], false, 0, null, true));
+        await s.Upsert(Mix("m1"));
+        await s.Upsert(Mix("m2"));
+
+        var got = await Draw(s, "m1", 60);
+        Assert.Equal(["a1", "b1"], got.Distinct().Order());
+    }
+
+    [Fact]
+    public async Task Regex_and_years_filter()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a",
+            T("old", "Yes", "London-05-24-75"), T("new", "Yes", "1985 Tour"),
+            T("other", "Genesis", "London-05-24-75"), T("noyear", "Yes", "Studio")));
+        await s.Upsert(Mix("m1", Spec(lo: 1970, hi: 1979, artist: "^Yes$")));
+        await s.Upsert(Mix("m2", Spec(lo: 1980)));
+        await s.Upsert(Mix("m3", Spec(title: "(?i)^NEW$|^OTHER$")));
+        await s.Upsert(Mix("m4", Spec(album: "Nothing matches")));
+
+        Assert.Equal(["old"], (await Draw(s, "m1", 10)).Distinct());
+        Assert.Equal(["new"], (await Draw(s, "m2", 10)).Distinct());
+        Assert.Equal(["new", "other"], (await Draw(s, "m3", 40)).Distinct().Order());
+        Assert.Null(await s.Next("m4"));
+    }
+
+    [Fact]
+    public async Task Source_auto_skipped_track_is_excluded()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("bad"), T("good")));
+        await s.Upsert(Mix("m1"));
+        // bad: 3 plays, 2 skips on the SOURCE station -> auto-skip
+        for (int i = 0; i < 2; i++)
+        {
+            audio.Playing("a", "https://x/bad.mp3");
+            await s.Started("a", "https://x/bad.mp3", 1);
+            await s.Vote("a", $$"""{"session":"session-{{i}}xx","track":"{{StationStore.TrackId("https://x/bad.mp3")}}","vote":"down"}""", audio.Statuses![0]);
+            await s.Started("a", "https://x/good.mp3", 1);
+        }
+        await s.Started("a", "https://x/bad.mp3", 1);
+
+        Assert.Equal(["good"], (await Draw(s, "m1", 20)).Distinct());
+    }
+
+    [Fact]
+    public async Task No_immediate_repeat_of_a_track_or_source_when_alternatives_exist()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1"), T("a2"), T("a3")));
+        await s.Upsert(Src("b", T("b1"), T("b2"), T("b3")));
+        await s.Upsert(Mix("m1"));
+
+        var got = await Draw(s, "m1", 6);   // exactly all six tracks, no repeats
+        Assert.Equal(6, got.Distinct().Count());
+        for (int i = 1; i < 6; i++)
+            Assert.NotEqual(got[i][0], got[i - 1][0]);   // a / b alternate while both have fresh tracks
+    }
+
+    [Fact]
+    public async Task Repeats_allowed_when_nothing_fresh_left()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1")));
+        await s.Upsert(Mix("m1"));
+
+        Assert.Equal(["a1", "a1", "a1"], await Draw(s, "m1", 3));
+    }
+
+    [Fact]
+    public async Task Edits_to_a_source_apply_on_the_next_pick()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1")));
+        await s.Upsert(Mix("m1"));
+        Assert.Equal("a1", (await s.Next("m1"))!.Title);
+
+        await s.Upsert(Src("a", T("a2")));
+        Assert.Equal("a2", (await s.Next("m1"))!.Title);
+
+        await s.Delete("a");
+        Assert.Null(await s.Next("m1"));
+
+        await s.Upsert(Src("b", T("b1")));
+        Assert.Equal("b1", (await s.Next("m1"))!.Title);
+    }
+
+    // ---- votes land on the source -------------------------------------------------
+
+    [Fact]
+    public async Task Plays_and_votes_land_on_the_source_station()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1")));
+        await s.Upsert(Mix("m1"));
+        var t = (await s.Next("m1"))!;
+
+        audio.Playing("m1", t.Url);
+        await s.Started("m1", t.Url, 1);
+        var tid = StationStore.TrackId(t.Url);
+        await s.Vote("m1", $$"""{"session":"session-1xx","track":"{{tid}}","vote":"up"}""", audio.Statuses![0]);
+        await s.Vote("m1", $$"""{"session":"session-2xx","track":"{{tid}}","vote":"down"}""", audio.Statuses![0]);
+
+        // one listener: a single down vote skips
+        Assert.Contains("skip m1", audio.Calls);
+        var statsFile = File.ReadAllText(Path.Combine(dir, "a.stats.json"));
+        Assert.Contains("\"plays\":1", statsFile);
+        Assert.Contains("\"skips\":1", statsFile);
+        Assert.Contains("\"ups\":1", statsFile);
+        Assert.False(File.Exists(Path.Combine(dir, "m1.stats.json")));
+    }
+
+    [Fact]
+    public async Task Unknown_source_after_restart_is_not_counted_and_does_not_crash()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1")));
+        await s.Upsert(Mix("m1"));
+        var s2 = NewStore();   // no memory of what was handed out
+
+        await s2.Started("m1", "https://x/a1.mp3", 1);
+
+        Assert.False(File.Exists(Path.Combine(dir, "a.stats.json")));
+        Assert.False(File.Exists(Path.Combine(dir, "m1.stats.json")));
+    }
+
+    // ---- persistence, listing -----------------------------------------------------
+
+    [Fact]
+    public async Task Mix_spec_survives_save_and_load()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1", "Yes", "1971 Demos"), T("a2", "Yes", "1985"), T("a3", "Yes", "1971 Demos")));
+        await s.Upsert(Mix("m1", Spec(["a"], 1970, 1979, "^Yes$", null, "^a1$")));
+
+        var s2 = NewStore();
+        var json = JsonSerializer.Serialize(await s2.Info("m1", null), Json.Options);
+        Assert.Contains("\"min_year\":1970", json);
+        Assert.Equal(["a1"], (await Draw(s2, "m1", 5)).Distinct());
+        Assert.Contains(await s2.Desired(), d => d.Name == "m1");
+        Assert.DoesNotContain("tracks", File.ReadAllText(Path.Combine(dir, "m1.json")));
+    }
+
+    [Fact]
+    public async Task Mix_lists_and_reports_without_crashing()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1"), T("a2")));
+        await s.Upsert(Mix("m1", Spec(title: "a1")));
+        await s.Upsert(Mix("empty", Spec(title: "zzz")));
+
+        var json = JsonSerializer.Serialize(await s.List(null), Json.Options);
+        Assert.Contains("\"name\":\"m1\"", json);
+        Assert.Contains("\"tracks\":1", json);
+        Assert.Contains("\"name\":\"empty\"", json);
+        Assert.Null(await s.Next("empty"));
+        await s.Rewind("m1");
+        Assert.Equal(["a", "empty", "m1"], (await s.Desired()).Select(d => d.Name).Order());
+        Assert.True(await s.Delete("m1"));
+        Assert.Equal("a1", (await s.Next("a"))!.Title);
+    }
+
+    [Fact]
+    public async Task Cannot_turn_a_playlist_into_a_mix_or_back()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1")));
+        await s.Upsert(Mix("m1"));
+
+        Assert.Equal(400, (await s.Upsert(Mix("a"))).Code);
+        Assert.Equal(400, (await s.Upsert(Src("m1", T("x")))).Code);
+        Assert.Equal(200, (await s.Upsert(Mix("m1", Spec(title: "a1")))).Code);
+    }
+}

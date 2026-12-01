@@ -90,6 +90,38 @@ python playlist.py push https://radio.example.com acdc.json --name acdc --color 
 - A bare JSON array POSTed without a name goes to the station `main`.
 - Broken URLs are skipped. Delete a station: `python playlist.py delete <station-url> --name acdc` (`DELETE /playlist/<name>`, same token; stops it and removes its files).
 
+### Mix stations
+
+A **mix** owns no tracks: on every song it picks live from other stations' current playlists, so
+edits, additions and deletions of the source stations apply from the next song.
+
+```sh
+python playlist.py push https://radio.example.com --mix classic.json --name classic
+# (the file holds just the "mix" object below); or POST the whole body with curl:
+#   curl -H "Authorization: Bearer $RADIO_TOKEN" -H "Content-Type: application/json" -d @classic-full.json https://radio.example.com/playlist
+```
+
+```json
+{ "name": "classic", "color": "#8AFB17", "mix": {
+    "stations": ["yes", "genesis"],
+    "years": [null, 1979],
+    "artist": "regex", "album": "regex", "title": "regex" } }
+```
+
+- `stations`: optional; omitted or empty = every eligible station. Live, broadcast and other mix
+  stations are never sources; unknown names are ignored.
+- `years`: optional `[min, max]` (inclusive, either may be `null`). The year comes from the album:
+  a trailing `-MM-DD-YY` (`London-05-24-75`), else a leading 4-digit year (`1971 Demos`), else a
+  leading 2-digit year before a space or `s` (`73 Soundboards`, `70s Demos`; 50+ = 19xx). Albums
+  with no parseable year are excluded when `years` is set.
+- `artist`, `album`, `title`: optional regexes (.NET syntax, `(?i)` for case-insensitive); all given
+  must match. 100 ms match timeout; a timeout counts as no match.
+- Each song: a source station is chosen uniformly among those with a match, then a random matching
+  track. Recent tracks (last 200) and the previous source are avoided when alternatives exist;
+  tracks a source auto-skipped are excluded.
+- Plays and votes count toward the source station; the mix keeps no stats. Combining `mix` with
+  `tracks`, `live`, `broadcast` or `fallback` is rejected, as is a bad regex or `years`.
+
 ### Live stations (jellytune)
 
 `"live": true, "start": <i>` in the POST makes a **live** station: hidden from `/` and

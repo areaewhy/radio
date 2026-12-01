@@ -95,6 +95,7 @@ app.MapGet("/autoskipped/{name}", async (string name, StationStore store) =>
 // {"name": "acdc", "color"?: "#8AFB17", "tracks": [...]}; a bare array = station "main".
 // Live (jellytune): "live": true, "start": <index of the song playing now>, "fallback"?: [...].
 // Broadcast: {"name": ..., "broadcast": true}, no tracks; then stream to /live/<name>.
+// Mix: {"name": ..., "mix": {"stations"?, "years"?: [min|null, max|null], "artist"?, "album"?, "title"?}}, no tracks.
 app.MapPost("/playlist", async (HttpRequest req, StationStore store) =>
 {
     if (Refused(req) is { } no) return no;

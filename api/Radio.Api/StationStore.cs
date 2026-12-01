@@ -39,6 +39,8 @@ public sealed class Station
     public HashSet<string> Downs { get; } = [];
     public HashSet<string> Ups { get; } = [];
     public bool Counted { get; set; }
+    /// <summary>Set = a mix station: owns no tracks, picks from other stations (see Mix.cs).</summary>
+    public MixState? Mix { get; set; }
 }
 
 public sealed partial class StationStore(string dir, IAudio audio, ILogger<StationStore> log)
@@ -85,6 +87,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                     Name = p.Name, Live = p.Live, Broadcast = p.Broadcast,
                     Color = ColorRx().IsMatch(p.Color) ? p.Color : RandomColor(),
                     Tracks = p.Tracks, Fallback = p.Fallback ?? [],
+                    Mix = p.Mix is null ? null : new MixState(p.Mix),
                     Pos = ReadInt(FilePath(p.Name, ".pos")),
                     Playing = File.Exists(FilePath(p.Name, ".playing")) ? ReadInt(FilePath(p.Name, ".playing")) : -1,
                 };
@@ -127,8 +130,13 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
 
     void Save(Station s) => WriteFile(FilePath(s.Name, ".json"), JsonSerializer.Serialize(new
     {
-        name = s.Name, color = s.Color, tracks = s.Tracks, live = s.Live,
-        fallback = s.Fallback, broadcast = s.Broadcast,
+        name = s.Name, color = s.Color, tracks = s.Mix is null ? s.Tracks : null, live = s.Live,
+        fallback = s.Mix is null ? s.Fallback : null, broadcast = s.Broadcast,
+        mix = s.Mix is { Spec: var m } ? new
+        {
+            stations = m.Stations, years = m.MinYear is null && m.MaxYear is null ? null : new int?[] { m.MinYear, m.MaxYear },
+            artist = m.Artist, album = m.Album, title = m.Title,
+        } : null,
     }, FileJson));
 
     void SetPlaying(Station s, int i)
@@ -172,15 +180,53 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             if (r.ValueKind != JsonValueKind.Object) throw new FormatException("expected an object or an array");
             if (!r.TryGetProperty("name", out var n) || n.ValueKind != JsonValueKind.String)
                 throw new FormatException("name is required");
-            return new(
+            var post = new PlaylistPost(
                 n.GetString()!.Trim().ToLowerInvariant(),
                 Str(r, "color") ?? "",
                 Has(r, "tracks") ? ParseTracks(r.GetProperty("tracks"), "tracks") : [],
                 Bool(r, "live"),
                 Has(r, "start") ? (r.GetProperty("start").TryGetInt32(out var i) ? i : throw new FormatException("start must be an integer")) : 0,
                 Has(r, "fallback") ? ParseTracks(r.GetProperty("fallback"), "fallback") : null,
-                Bool(r, "broadcast"));
+                Bool(r, "broadcast"),
+                ParseMix(r));
+            if (post.Mix is not null && (Has(r, "tracks") || Has(r, "fallback") || Has(r, "start") || post.Live || post.Broadcast))
+                throw new FormatException("a mix station can't have tracks, live, broadcast, start or fallback");
+            return post;
         }
+    }
+
+    /// <summary>"mix": {stations?, years?: [min|null, max|null], artist?, album?, title?}; null when absent.</summary>
+    static MixSpec? ParseMix(JsonElement r)
+    {
+        if (!Has(r, "mix")) return null;
+        var m = r.GetProperty("mix");
+        if (m.ValueKind != JsonValueKind.Object) throw new FormatException("mix must be an object");
+        List<string>? names = null;
+        if (Has(m, "stations"))
+        {
+            var a = m.GetProperty("stations");
+            if (a.ValueKind != JsonValueKind.Array || a.EnumerateArray().Any(e => e.ValueKind != JsonValueKind.String))
+                throw new FormatException("mix.stations must be an array of station names");
+            names = [.. a.EnumerateArray().Select(e => e.GetString()!.Trim().ToLowerInvariant())];
+        }
+        int? lo = null, hi = null;
+        if (Has(m, "years"))
+        {
+            var y = m.GetProperty("years");
+            if (y.ValueKind != JsonValueKind.Array || y.GetArrayLength() != 2)
+                throw new FormatException("mix.years must be [min, max] (either may be null)");
+            lo = Year(y[0]);
+            hi = Year(y[1]);
+            if (lo > hi) throw new FormatException("mix.years: min is after max");
+        }
+        var spec = new MixSpec(names, lo, hi, Str(m, "artist"), Str(m, "album"), Str(m, "title"));
+        try { MixState.Validate(spec); }
+        catch (ArgumentException e) { throw new FormatException("mix has a bad regex: " + e.Message); }
+        return spec;
+
+        static int? Year(JsonElement e) => e.ValueKind == JsonValueKind.Null ? null
+            : e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var v) ? v
+            : throw new FormatException("mix.years must be integers or null");
     }
 
     static bool Has(JsonElement o, string p) =>
@@ -239,13 +285,13 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     object InfoOf(Station s, AudioStatus a)
     {
         var votesApply = s.VoteUrl != "" && s.VoteUrl == a.Now.Url;
-        var stat = s.Broadcast || a.Now.Url == "" ? null : s.Stats.GetValueOrDefault(a.Now.Url);
+        var stat = s.Broadcast || a.Now.Url == "" ? null : (StatsOwner(s, a.Now.Url) ?? s).Stats.GetValueOrDefault(a.Now.Url);
         // The song after this one: the first downloaded-ahead track, else the next
         // one this station would hand out. Read-only: listeners can't skip ahead.
         var upcoming = a.Next.Count > 0 ? a.Next[0] : Peek(s);
-        return new
+        var info = new
         {
-            name = s.Name, color = s.Color, tracks = s.Tracks.Count,
+            name = s.Name, color = s.Color, tracks = s.Mix is null ? s.Tracks.Count : MixMatchCount(s),
             listeners = a.Listeners, title = a.Now.Title, artist = a.Now.Artist, album = a.Now.Album,
             hidden = s.Live || s.Broadcast, elapsed = a.Elapsed, duration = a.Duration,
             broadcast = s.Broadcast, on_air = a.OnAir,
@@ -256,10 +302,17 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             plays = stat?.Plays ?? 0, skips = stat?.Skips ?? 0,
             previous = a.Previous, upcoming,
         };
+        if (s.Mix is null) return info;
+        // Only a mix carries "mix": the page contract for other stations stays as it was.
+        var node = System.Text.Json.JsonSerializer.SerializeToNode(info, Json.Options)!.AsObject();
+        node["mix"] = System.Text.Json.JsonSerializer.SerializeToNode(s.Mix.Spec, Json.Options);
+        return node;
     }
 
+    // A mix's next song is random and only chosen when the engine asks: nothing to peek at.
     static TitleArtist Peek(Station s)
     {
+        if (s.Mix is not null) return new TitleArtist("", "");
         int n = s.Tracks.Count, m = s.Fallback.Count;
         Track? t = s.Broadcast ? null
             : s.Live && s.Pos >= n ? (m > 0 ? s.Fallback[s.FPos % m] : null)
@@ -314,6 +367,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         try
         {
             if (!stations.TryGetValue(name, out var s) || s.Broadcast) return null;
+            if (s.Mix is not null) return PickMix(s);
             int n = s.Tracks.Count;
             if (s.Live && s.Pos >= n)
             {
@@ -341,6 +395,42 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         finally { gate.Release(); }
     }
 
+    // ---- mix stations ------------------------------------------------------------
+
+    /// <summary>Stations a mix may draw from now: named (or all), existing, not live /
+    /// broadcast / mix, not the mix itself.</summary>
+    IEnumerable<Station> MixSources(Station mix) =>
+        stations.Values.Where(x => x != mix && !x.Live && !x.Broadcast && x.Mix is null
+            && (mix.Mix!.Spec.Stations is not { Count: > 0 } names || names.Contains(x.Name)))
+            .OrderBy(x => x.Name, StringComparer.Ordinal);
+
+    static IEnumerable<Track> MixCandidates(MixState m, Station src) =>
+        src.Tracks.Where(t => m.Matches(t) && !(src.Stats.GetValueOrDefault(t.Url)?.AutoSkip ?? false));
+
+    int MixMatchCount(Station mix) =>
+        MixSources(mix).Sum(src => MixCandidates(mix.Mix!, src).Count());
+
+    /// <summary>The station whose stats a mix's track counts toward; null for non-mix or unknown.</summary>
+    Station? StatsOwner(Station s, string url) =>
+        s.Mix?.SourceOf(url) is { } n && stations.TryGetValue(n, out var src) && src.Mix is null ? src : null;
+
+    Track? PickMix(Station s)
+    {
+        var m = s.Mix!;
+        var all = MixSources(s)
+            .Select(src => (Src: src, Tracks: MixCandidates(m, src).ToList()))
+            .Where(x => x.Tracks.Count > 0).ToList();
+        if (all.Count == 0) return null;
+        var fresh = all.Select(x => (x.Src, Tracks: x.Tracks.Where(t => !m.IsRecent(t.Url)).ToList()))
+            .Where(x => x.Tracks.Count > 0).ToList();
+        var pool = fresh.Count > 0 ? fresh : all;   // nothing fresh: allow repeats
+        if (pool.Count > 1) pool = [.. pool.Where(x => x.Src.Name != m.LastSource)];
+        var (pick, tracks) = pool[Random.Shared.Next(pool.Count)];
+        var t = tracks[Random.Shared.Next(tracks.Count)];
+        m.Remember(t.Url, pick.Name);
+        return t;
+    }
+
     /// <summary>The engine started a song: reset votes, count a play if someone is listening.</summary>
     public async Task Started(string name, string url, int listeners)
     {
@@ -352,7 +442,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             s.Downs.Clear();
             s.Ups.Clear();
             s.Counted = listeners > 0;
-            if (s.Counted) Bump(s, url, 1, 0, 0);
+            if (s.Counted) Bump(s, url, 1, 0, 0);   // a mix routes this to the source station
             // Remember which track is really on: the handed-out one nearest behind the
             // read-ahead cursor (a playlist may list the same URL twice).
             if (!s.Live && !s.Broadcast && s.Tracks.Count > 0)
@@ -376,7 +466,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         await gate.WaitAsync();
         try
         {
-            if (!stations.TryGetValue(name, out var s) || s.Live || s.Broadcast
+            if (!stations.TryGetValue(name, out var s) || s.Live || s.Broadcast || s.Mix is not null
                 || s.Playing < 0 || s.Playing >= s.Tracks.Count) return;
             log.LogInformation("Station {Name}: resuming at track {Index}", name, s.Playing);
             SetPos(s, s.Playing);
@@ -385,8 +475,15 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     }
 
     // Add to a recording's counts (live stations keep none: their URLs may carry credentials).
+    // A mix keeps no stats of its own: they land on the station the track came from
+    // (unknown source, e.g. after a restart: no bump).
     void Bump(Station s, string url, int dp, int ds, int du)
     {
+        if (s.Mix is not null)
+        {
+            if (StatsOwner(s, url) is not { } src) return;
+            s = src;
+        }
         if (s.Live || s.Broadcast || url == "") return;
         if (!s.Stats.TryGetValue(url, out var e))
         {
@@ -485,7 +582,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         if (!ValidName(p.Name)) return Bad($"name must be 1-40 of a-z, 0-9, - (got \"{p.Name}\")");
         if (p.Color != "" && !ColorRx().IsMatch(p.Color)) return Bad($"color must be #RRGGBB (got \"{p.Color}\")");
         // A live station may be emptied (it then plays its fallback); a playlist may not.
-        if (p.Tracks.Count == 0 && !p.Live && !p.Broadcast) return Bad("no tracks");
+        if (p.Tracks.Count == 0 && !p.Live && !p.Broadcast && p.Mix is null) return Bad("no tracks");
         if (p.Broadcast && p.Tracks.Count > 0) return Bad("a broadcast station has no tracks");
         // Only web URLs: no file://, no other protocols or local paths.
         var bad = p.Tracks.Concat(p.Fallback ?? []).Where(t => !UrlRx().IsMatch(t.Url)).ToList();
@@ -501,7 +598,16 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             {
                 if (p.Broadcast != s.Broadcast)
                     return Bad($"{p.Name} is {(s.Broadcast ? "a broadcast" : "not a broadcast")} station");
+                if ((p.Mix is not null) != (s.Mix is not null))
+                    return Bad($"{p.Name} is {(s.Mix is not null ? "a mix" : "not a mix")} station");
                 if (p.Color != "") s.Color = p.Color;
+                if (s.Mix is not null)
+                {
+                    s.Mix.Set(p.Mix!);
+                    Save(s);
+                    await audio.Flush(s.Name, false);   // drop downloaded-ahead tracks picked by the old filter
+                    return new(200, $"{s.Name}: mix replaced, {s.Color}; starts after the current song");
+                }
                 if (!s.Broadcast) await Replace(s, p, StatusFor(s, all));
                 Save(s);
                 return new(200, s.Broadcast ? $"{s.Name}: broadcast, {s.Color}"
@@ -513,12 +619,14 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                 Name = p.Name, Color = p.Color != "" ? p.Color : RandomColor(),
                 Tracks = p.Tracks, Live = p.Live || p.Broadcast, Broadcast = p.Broadcast,
                 Fallback = p.Fallback ?? [],
+                Mix = p.Mix is null ? null : new MixState(p.Mix),
             };
             // A new live station starts at the song jellytune is playing now.
             SetPos(s, s.Live && !s.Broadcast && p.Start >= 0 && p.Start < p.Tracks.Count ? p.Start : 0);
             stations[s.Name] = s;
             Save(s);
             await audio.Ensure(s.Name, s.Broadcast);
+            if (s.Mix is not null) return new(201, $"{s.Name}: created, mix, {s.Color}");
             return new(201, s.Broadcast ? $"{s.Name}: created, broadcast at /live/{s.Name}, {s.Color}"
                 : $"{s.Name}: created, {s.Tracks.Count} tracks, {s.Color}");
         }

@@ -37,7 +37,7 @@ public sealed record AudioStatus(
 /// <summary>Body of POST /playlist (a bare array means the station "main").</summary>
 public sealed record PlaylistPost(
     string Name, string Color, List<Track> Tracks, bool Live, int Start,
-    List<Track>? Fallback, bool Broadcast);
+    List<Track>? Fallback, bool Broadcast, MixSpec? Mix = null);
 
 public static class Json
 {

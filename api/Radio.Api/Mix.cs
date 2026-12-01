@@ -1,0 +1,86 @@
+using System.Text.RegularExpressions;
+
+namespace Radio.Api;
+
+/// <summary>A mix station's filter. It owns no tracks: every Next() picks from the other
+/// stations' current lists. Stations null/empty = all eligible; years inclusive, either end open.</summary>
+public sealed record MixSpec(
+    List<string>? Stations, int? MinYear, int? MaxYear, string? Artist, string? Album, string? Title);
+
+public static partial class MixYear
+{
+    [GeneratedRegex(@"-\d{1,2}-\d{1,2}-(\d{2})$")] private static partial Regex TrailingRx();
+    [GeneratedRegex(@"^(\d{4})(?!\d)")] private static partial Regex Leading4Rx();
+    [GeneratedRegex(@"^(\d{2})(?:\s|s)")] private static partial Regex Leading2Rx();
+
+    /// <summary>Year of a recording from its album title: "London-05-24-75" -> 1975,
+    /// "1971 Demos" -> 1971, "73 Soundboards" / "70s Demos" -> 1973 / 1970. null = unknown.</summary>
+    public static int? FromAlbum(string? album)
+    {
+        if (string.IsNullOrEmpty(album)) return null;
+        if (TrailingRx().Match(album) is { Success: true } t) return TwoDigit(t.Groups[1].Value);
+        if (Leading4Rx().Match(album) is { Success: true } f) return int.Parse(f.Groups[1].Value);
+        if (Leading2Rx().Match(album) is { Success: true } l) return TwoDigit(l.Groups[1].Value);
+        return null;
+    }
+
+    static int TwoDigit(string yy) { var n = int.Parse(yy); return n >= 50 ? 1900 + n : 2000 + n; }
+}
+
+/// <summary>Runtime side of a mix station: compiled filters and what it recently handed out.</summary>
+public sealed class MixState
+{
+    public const int RecentMax = 200;
+    static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(100);
+
+    public MixSpec Spec { get; private set; }
+    Regex? artist, album, title;
+    readonly Queue<string> recent = new();
+    readonly Dictionary<string, string> sourceOf = [];   // url -> source station name
+    public string LastSource { get; set; } = "";
+
+    public MixState(MixSpec spec) { Spec = spec; Compile(); }
+
+    /// <summary>Throws ArgumentException on a bad pattern.</summary>
+    public static void Validate(MixSpec spec)
+    {
+        _ = Rx(spec.Artist); _ = Rx(spec.Album); _ = Rx(spec.Title);
+    }
+
+    static Regex? Rx(string? p) => string.IsNullOrEmpty(p) ? null : new Regex(p, RegexOptions.None, Timeout);
+
+    void Compile() { artist = Rx(Spec.Artist); album = Rx(Spec.Album); title = Rx(Spec.Title); }
+
+    public void Set(MixSpec spec) { Spec = spec; Compile(); }
+
+    static bool Is(Regex? r, string? v)
+    {
+        if (r is null) return true;
+        try { return r.IsMatch(v ?? ""); }
+        catch (RegexMatchTimeoutException) { return false; }
+    }
+
+    public bool Matches(Track t)
+    {
+        if (!Is(artist, t.Artist) || !Is(album, t.Album) || !Is(title, t.Title)) return false;
+        if (Spec.MinYear is null && Spec.MaxYear is null) return true;
+        var y = MixYear.FromAlbum(t.Album);
+        return y is { } v && (Spec.MinYear is not { } lo || v >= lo) && (Spec.MaxYear is not { } hi || v <= hi);
+    }
+
+    public bool IsRecent(string url) => sourceOf.ContainsKey(url);
+
+    public string? SourceOf(string url) => sourceOf.GetValueOrDefault(url);
+
+    public void Remember(string url, string source)
+    {
+        recent.Enqueue(url);
+        sourceOf[url] = source;
+        LastSource = source;
+        while (recent.Count > RecentMax)
+        {
+            var old = recent.Dequeue();
+            if (!recent.Contains(old)) sourceOf.Remove(old);
+        }
+    }
+}
