@@ -67,7 +67,7 @@ python playlist.py push https://radio.example.com acdc.json --name acdc --color 
 - No rebuild or redeploy. Stations, playlists and play positions live in the `radio-data` volume
   (`/data/stations/<name>.json`), so restarts resume (skipping the few prefetched tracks).
 - A bare JSON array POSTed without a name goes to the station `main`.
-- Broken URLs are skipped. There is no delete endpoint: remove `/data/stations/<name>.*` and restart.
+- Broken URLs are skipped. Delete a station: `python playlist.py delete <station-url> --name acdc` (`DELETE /playlist/<name>`, same token; stops it and removes its files).
 
 ### Live stations (jellytune)
 

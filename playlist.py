@@ -3,6 +3,7 @@
   python playlist.py scrape <page-url> [-o playlist.json] [--shuffle]
   python playlist.py shuffle [playlist.json]
   python playlist.py push <station-url> [playlist.json] --name acdc [--color "#8AFB17"]
+  python playlist.py delete <station-url> --name acdc
 
 push sends the file to POST /playlist. Token: RADIO_TOKEN env var, else
 ~/.config/radio/token (keep it out of the repo).
@@ -66,9 +67,27 @@ def write(tracks, path):
     print(f"{len(tracks)} tracks -> {path}", file=sys.stderr)
 
 
-def push(station, path, name, color=None):
+def token():
     token_file = pathlib.Path.home() / ".config" / "radio" / "token"
-    token = os.environ.get("RADIO_TOKEN") or token_file.read_text().strip()
+    return os.environ.get("RADIO_TOKEN") or token_file.read_text().strip()
+
+
+def send(req):
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            print(r.status, r.read().decode())
+    except urllib.error.HTTPError as e:
+        print(e.code, e.read().decode(), file=sys.stderr)
+        sys.exit(1)
+
+
+def delete(station, name):
+    send(urllib.request.Request(
+        station.rstrip("/") + "/playlist/" + urllib.parse.quote(name), method="DELETE",
+        headers={"Authorization": f"Bearer {token()}", "User-Agent": "playlist-push/1.0"}))
+
+
+def push(station, path, name, color=None):
     with open(path, encoding="utf-8") as f:
         tracks = json.load(f)
     payload = {"name": name, "tracks": tracks}
@@ -77,14 +96,9 @@ def push(station, path, name, color=None):
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         station.rstrip("/") + "/playlist", data=body, method="POST",
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+        headers={"Authorization": f"Bearer {token()}", "Content-Type": "application/json",
                  "User-Agent": "playlist-push/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            print(r.status, r.read().decode())
-    except urllib.error.HTTPError as e:
-        print(e.code, e.read().decode(), file=sys.stderr)
-        sys.exit(1)
+    send(req)
 
 
 def main():
@@ -101,6 +115,9 @@ def main():
     pu.add_argument("file", nargs="?", default="playlist.json")
     pu.add_argument("--name", required=True, help="station name: a-z, 0-9, - (same name overwrites)")
     pu.add_argument("--color", help="#RRGGBB accent (default: kept, or random for a new station)")
+    de = sub.add_parser("delete")
+    de.add_argument("station")
+    de.add_argument("--name", required=True)
     a = ap.parse_args()
 
     if a.cmd == "scrape":
@@ -110,6 +127,8 @@ def main():
         write(tracks, a.out)
     elif a.cmd == "push":
         push(a.station, a.file, a.name, a.color)
+    elif a.cmd == "delete":
+        delete(a.station, a.name)
     else:
         with open(a.file, encoding="utf-8") as f:
             tracks = json.load(f)

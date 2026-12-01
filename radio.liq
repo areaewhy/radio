@@ -291,7 +291,7 @@ def make_station(name, color, initial, live, initial_fallback) =
    elapsed=queue.elapsed, duration=queue.duration, playing=queue.is_ready,
    prev=prev, peek_next=peek_next,
    downs=downs, ups=ups, needed=needed, vote=vote, autoskipped=autoskipped,
-   counts=counts}
+   counts=counts, stop=fun () -> out.shutdown()}
 end
 
 # A broadcast station: plays what a source client (BUTT, ffmpeg, ...) sends to
@@ -338,7 +338,7 @@ def make_broadcast(name, color, tracks, fallback) =
    elapsed={-1.}, duration={-1.}, playing={false},
    prev=prev, peek_next={[]},
    downs=ref([]), ups=ref([]), needed={1}, vote=fun (_, _, _) -> "unsupported",
-   autoskipped={[]}, counts={(0, 0)}}
+   autoskipped={[]}, counts={(0, 0)}, stop=fun () -> out.shutdown()}
 end
 
 # [] or [station]
@@ -353,7 +353,7 @@ end
 
 # Load saved stations.
 list.iter(fun (f) -> begin
-    if string.contains(suffix=".json", f) then
+    if string.contains(suffix=".json", f) and not string.contains(suffix=".stats.json", f) then
       try
         let (name, color, t, live, _, fb, bc) = parse_post(file.contents("#{stations_dir}/#{f}"))
         color = if valid_color(color) then color else random_color() end
@@ -458,7 +458,8 @@ harbor.http.register(port=port, method="GET", "/broadcast/:name", fun (_, res) -
 # Same name overwrites. A bare array means the station "main".
 # Live (jellytune): add "live": true, "start": <index of the song playing now>.
 # Broadcast: {"name": ..., "broadcast": true}, no tracks; then stream to /live/<name>.
-def set_playlist(req, res) =
+# Token check shared by POST and DELETE /playlist: true = go ahead, false = refused (sent).
+def authorized(req, res) =
   headers = list.map(fun (h) -> (string.case(lower=true, fst(h)), snd(h)), req.headers)
   auth = list.assoc(default="", "authorization", headers)
   given = string.trim(string.residual(prefix="Bearer ", auth) ?? "")
@@ -468,11 +469,18 @@ def set_playlist(req, res) =
   via_cloudflare = list.length(cf) > 0
   if local_post_only and via_cloudflare then
     message(res, 403, "updates are only accepted from the local network")
+    false
   elsif token_md5 == "" then
     message(res, 403, "updates disabled (no token configured)")
+    false
   elsif not token_ok(given) then
     message(res, 401, "bad token")
-  else
+    false
+  else true end
+end
+
+def set_playlist(req, res) =
+  if authorized(req, res) then
     try
       let (name, color, t, live, start, fb, bc) = parse_post(req.body())
       if not valid_name(name) then
@@ -521,6 +529,27 @@ def set_playlist(req, res) =
   end
 end
 harbor.http.register(port=port, method="POST", "/playlist", set_playlist)
+
+# DELETE /playlist/<name>  Authorization: Bearer <token>
+# Stops the station and removes its files (playlist, position, vote stats).
+harbor.http.register(port=port, method="DELETE", "/playlist/:name", fun (req, res) -> begin
+  if authorized(req, res) then
+    name = list.assoc(default="", "name", req.query)
+    s = find(name)
+    if list.length(s) == 0 then
+      message(res, 404, "no station #{name}")
+    else
+      stations := list.filter(fun (kv) -> fst(kv) != name, stations())
+      (list.hd(s).stop)()
+      list.iter(fun (ext) -> begin
+          f = "#{stations_dir}/#{name}#{ext}"
+          if file.exists(f) then try file.remove(f) catch _ do () end end
+        end, [".json", ".pos", ".stats.json"])
+      log.important("Station #{name}: deleted")
+      message(res, 200, "#{name}: deleted")
+    end
+  end
+end)
 
 # Keeps the process alive (and the HTTP API up) when no station exists yet.
 output.dummy(blank())
