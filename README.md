@@ -220,7 +220,9 @@ No open ports on your router, your home IP stays hidden, and HTTPS is handled by
 4. From your machine: `python playlist.py push https://radio.<yourdomain> acdc.json --name acdc`.
 
 Images: `ghcr.io/areaewhy/radio:proxy`, `:api`, `:audio` (amd64 + arm64), built by
-`.github/workflows/image.yml` on every push to `main` after the API tests pass. (`:latest` is the
+`.github/workflows/image.yml` on pushes to `main` after the API tests pass. Only a part whose
+folder changed is rebuilt, so `docker compose pull && docker compose up -d` restarts only what
+actually changed (a manual run of the workflow rebuilds all three). (`:latest` is the
 old single-container image and no longer updated.) Quick test without an account: `cloudflared tunnel --url http://localhost:80`
 gives a random `trycloudflare.com` URL.
 
