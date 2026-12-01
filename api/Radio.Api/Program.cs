@@ -9,6 +9,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(
     $"http://*:{builder.Configuration.GetValue("PUBLIC_PORT", 8080)}",
     $"http://*:{builder.Configuration.GetValue("INTERNAL_PORT", 8081)}");
+builder.Services.AddSingleton<StatusCache>();
 builder.Services.AddHttpClient<IAudio, AudioClient>((sp, c) =>
 {
     c.BaseAddress = new Uri(sp.GetRequiredService<IConfiguration>()["AUDIO_URL"] ?? "http://audio:8001");

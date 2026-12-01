@@ -198,6 +198,22 @@ docker compose up -d --build                       # http://localhost/
 python playlist.py push http://localhost acdc.json --name acdc
 ```
 
+## Capacity
+
+Measured 2026-12-01 with `dotnet run tools/loadtest.cs` (fake listeners that stream and poll
+like the page) against the local docker stack, 5 stations, on a 20-thread PC:
+
+| Listeners | Result |
+|---|---|
+| 1,000 | everyone in real time, polls ~2 ms median |
+| 2,000 | no drops, but some listeners slip below real time (min ~10 KB/s of 16) |
+| 3,000 | breaks: listeners stall, polls take ~1-2 s |
+
+The limit is Liquidsoap sending to each listener (~150-200% CPU at 1,000-2,000); Caddy and the
+API are not (same curve with Caddy bypassed; the API answers polls from a 1 s status cache).
+Your upload is the other limit: each listener costs ~135 kbps. Past ~1,000-1,500 listeners,
+put a relay in front (e.g. Icecast on a VPS pulling one copy of each station).
+
 ## Host port
 
 The compose publishes the proxy on host port **80** (`"${BIND:-127.0.0.1}:80:8000"`). If your

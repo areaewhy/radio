@@ -1,11 +1,40 @@
+using System.Diagnostics;
 using System.Net.Http.Json;
 
 namespace Radio.Api;
 
-/// <summary>The audio engine's internal control port (Liquidsoap, CONTROL_PORT).</summary>
-public sealed class AudioClient(HttpClient http, ILogger<AudioClient> log) : IAudio
+/// <summary>Shares one engine status among all requests for STATUS_CACHE_MS (default 1000).
+/// Every open player polls now-playing; without this each poll is a call into Liquidsoap's
+/// small HTTP server. Callers that arrive while a fetch is running wait for that same fetch.</summary>
+public sealed class StatusCache(IConfiguration cfg)
 {
-    public async Task<List<AudioStatus>?> Status()
+    readonly TimeSpan ttl = TimeSpan.FromMilliseconds(cfg.GetValue("STATUS_CACHE_MS", 1000));
+    readonly Lock gate = new();
+    Task<List<AudioStatus>?>? current;
+    long startedAt;
+
+    public Task<List<AudioStatus>?> Get(Func<Task<List<AudioStatus>?>> fetch)
+    {
+        lock (gate)
+        {
+            if (current is not null && (!current.IsCompleted || Stopwatch.GetElapsedTime(startedAt) < ttl))
+                return current;
+            startedAt = Stopwatch.GetTimestamp();
+            return current = fetch();
+        }
+    }
+
+    /// <summary>After a change (skip, flush, create, delete) the next read asks the engine.</summary>
+    public void Invalidate()
+    {
+        lock (gate) current = null;
+    }
+}
+
+/// <summary>The audio engine's internal control port (Liquidsoap, CONTROL_PORT).</summary>
+public sealed class AudioClient(HttpClient http, StatusCache cache, ILogger<AudioClient> log) : IAudio
+{
+    public Task<List<AudioStatus>?> Status() => cache.Get(async () =>
     {
         try { return await http.GetFromJsonAsync<List<AudioStatus>>("/internal/status", Json.Options); }
         catch (Exception e)
@@ -13,7 +42,7 @@ public sealed class AudioClient(HttpClient http, ILogger<AudioClient> log) : IAu
             log.LogWarning("Audio engine status unavailable: {Message}", e.Message);
             return null;
         }
-    }
+    });
 
     public Task Ensure(string name, bool broadcast) =>
         Send(HttpMethod.Put, $"/internal/stations/{name}", new { broadcast });
@@ -27,6 +56,7 @@ public sealed class AudioClient(HttpClient http, ILogger<AudioClient> log) : IAu
 
     async Task Send(HttpMethod method, string path, object? body = null)
     {
+        cache.Invalidate();
         try
         {
             using var req = new HttpRequestMessage(method, path);
