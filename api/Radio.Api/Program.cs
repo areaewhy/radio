@@ -60,8 +60,11 @@ app.Use(async (ctx, next) =>
 
 // ---- pages ---------------------------------------------------------------------
 IResult Page(string file) => Results.File(Path.Combine(www, file), "text/html; charset=utf-8");
-app.MapGet("/", () => Page("index.html"));
-app.MapGet("/listen/{name}", (string name) => Page("player.html"));
+// One page for the list and the player (a client-side app), so playback continues while
+// you browse; /js/* is served from wwwroot.
+app.UseStaticFiles();
+app.MapGet("/", () => Page("app.html"));
+app.MapGet("/listen/{name}", (string name) => Page("app.html"));
 // Sender page for a broadcast station; the token is entered in the page, not here.
 app.MapGet("/broadcast/{name}", (string name) => Page("broadcast.html"));
 

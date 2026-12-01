@@ -111,6 +111,13 @@ public sealed class HttpTests : IDisposable
             Assert.Equal(HttpStatusCode.OK, r.StatusCode);
             Assert.Contains("<html", await r.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
         }
+        // Module scripts only run when served with a JavaScript content type.
+        foreach (var path in new[] { "/js/app.js", "/js/engine.js", "/js/viz.js", "/js/vendor/preact.mjs", "/js/vendor/preact-hooks.mjs", "/js/vendor/htm.mjs" })
+        {
+            var r = await c.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+            Assert.Equal("text/javascript", r.Content.Headers.ContentType?.MediaType);
+        }
     }
 
     [Fact]

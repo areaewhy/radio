@@ -1,0 +1,269 @@
+// Radio app: one page for the station list and the player, so the station you tuned in
+// keeps playing (mini player at the bottom) while you browse.
+// Preact + htm, no build step: https://preactjs.com/guide/v10/getting-started/#no-build-tools-route
+import { h, render } from 'preact';
+import { useState, useEffect, useRef } from 'preact/hooks';
+import htm from 'htm';
+import * as engine from './engine.js';
+import { MODES, savedMode, mountViz } from './viz.js';
+
+const html = htm.bind(h);
+const label = t => t && t.title ? [t.title, t.artist].filter(Boolean).join(' — ') : '';
+const fmt = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+// ---- routing ---------------------------------------------------------------------
+function go(path) {
+  if (path === location.pathname) return;
+  history.pushState(null, '', path);
+  dispatchEvent(new PopStateEvent('popstate'));
+  scrollTo(0, 0);
+}
+function usePath() {
+  const [path, setPath] = useState(location.pathname);
+  useEffect(() => {
+    const f = () => setPath(location.pathname);
+    addEventListener('popstate', f);
+    return () => removeEventListener('popstate', f);
+  }, []);
+  return path;
+}
+const stationOf = path => path.startsWith('/listen/') ? decodeURIComponent(path.slice(8).replace(/\/+$/, '')) : '';
+function Link({ href, children, ...rest }) {
+  const click = e => {
+    if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;   // new tab etc.
+    e.preventDefault(); go(href);
+  };
+  return html`<a href=${href} onClick=${click} ...${rest}>${children}</a>`;
+}
+
+// ---- data ----------------------------------------------------------------------------
+// Now playing per station, shared by every view that shows it, polled only while shown.
+const np = new Map();   // name -> { data, at, subs, timer }
+function pollNow(name) {
+  const e = np.get(name);
+  if (!e) return;
+  clearTimeout(e.timer);
+  fetch('/nowplaying/' + encodeURIComponent(name), { cache: 'no-store' })
+    .then(r => r.status === 404 ? { missing: true } : r.json())
+    .then(d => {
+      e.data = d; e.at = Date.now();
+      // Poll again right after this song should end so the next title shows promptly;
+      // votes in progress: faster, so everyone sees the count move.
+      const left = d.duration > 0 && d.elapsed >= 0 ? (d.duration - d.elapsed) * 1000 + 1500 : 10000;
+      e.timer = setTimeout(() => pollNow(name), Math.max(1500, Math.min(d.downs ? 3000 : 10000, left)));
+      e.subs.forEach(f => f());
+    })
+    .catch(() => { e.timer = setTimeout(() => pollNow(name), 10000); });
+}
+function watchNow(name, f) {
+  let e = np.get(name);
+  if (!e) np.set(name, e = { data: null, at: 0, subs: new Set(), timer: 0 });
+  e.subs.add(f);
+  if (e.subs.size === 1) pollNow(name);
+  return () => { e.subs.delete(f); if (!e.subs.size) clearTimeout(e.timer); };
+}
+function useNowPlaying(name) {
+  const [, bump] = useState(0);
+  useEffect(() => name ? watchNow(name, () => bump(x => x + 1)) : undefined, [name]);
+  const e = name && np.get(name);
+  return e ? { ...e.data, at: e.at } : null;
+}
+
+function useStations() {
+  const [list, setList] = useState(null);
+  useEffect(() => {
+    let timer = 0, alive = true;
+    const load = () => fetch('/stations', { cache: 'no-store' }).then(r => r.json())
+      .then(l => alive && setList(l)).catch(() => {}).finally(() => { if (alive) timer = setTimeout(load, 10000); });
+    load();
+    return () => { alive = false; clearTimeout(timer); };
+  }, []);
+  return list;
+}
+
+function useEngine() {
+  const [, bump] = useState(0);
+  useEffect(() => engine.subscribe(() => bump(x => x + 1)), []);
+  return engine.state;
+}
+
+// ---- votes -----------------------------------------------------------------------------
+// One vote per browser session per song. Down is a skip vote (skipped once more than half
+// of the current listeners vote down); up is a tally and takes back your down. Votes name
+// the song, so a late one doesn't land on the next song. Only listeners of the station vote.
+const sid = sessionStorage.radioSid || (sessionStorage.radioSid = crypto.randomUUID());
+let mine = { track: '', vote: '' };
+async function vote(name, track, kind, redraw) {
+  mine = { track, vote: kind };
+  redraw();
+  try {
+    const r = await fetch('/vote/' + encodeURIComponent(name), { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: sid, track, vote: kind }) });
+    const v = await r.json();
+    const e = np.get(name);
+    if (v.result === 'counted' && e?.data) { Object.assign(e.data, { ups: v.ups, downs: v.downs, needed: v.needed }); e.subs.forEach(f => f()); }
+  } catch { /* next poll shows the real count */ }
+  setTimeout(() => pollNow(name), 1200);
+}
+function Thumbs({ name, m, tunedHere }) {
+  const [, bump] = useState(0);
+  if (!m?.can_skip || !m.track) return null;
+  const my = mine.track === m.track ? mine.vote : '';
+  const press = kind => vote(name, m.track, kind, () => bump(x => x + 1));
+  return html`<span class="thumbs">
+    <button type="button" class=${my === 'up' ? 'mine' : ''} disabled=${!tunedHere || my === 'up'}
+      aria-label="Thumbs up" onClick=${() => press('up')}>👍${m.ups ? ' ' + m.ups : ''}</button>
+    <button type="button" class=${my === 'down' ? 'mine' : ''} disabled=${!tunedHere || my === 'down'}
+      aria-label="Thumbs down, vote to skip" onClick=${() => press('down')}>👎${m.downs ? ` ${m.downs}/${m.needed}` : ''}</button>
+  </span>`;
+}
+
+// Song position: the server's, advanced locally between polls.
+function useSongPos(m) {
+  const [, bump] = useState(0);
+  useEffect(() => { const t = setInterval(() => bump(x => x + 1), 1000); return () => clearInterval(t); }, []);
+  if (!m || !(m.duration > 0) || !(m.elapsed >= 0)) return null;
+  return { pos: Math.min(m.duration, m.elapsed + (Date.now() - m.at) / 1000), len: m.duration };
+}
+
+// ---- list ------------------------------------------------------------------------------
+function Card({ s, busy }) {
+  const meta = busy ? s.listeners + (s.listeners === 1 ? ' listener' : ' listeners')
+    : s.tracks.toLocaleString() + ' tracks' + (s.listeners ? ' · ' + s.listeners + ' listening' : '');
+  return html`<li><${Link} href=${'/listen/' + encodeURIComponent(s.name)} class="card" style=${{ '--c': s.color }}>
+    <span class="dot"></span>
+    <div class="mid"><div class="name">${s.name}</div><div class="now">${label(s) || 'Idle'}</div></div>
+    <div class="meta">${meta}</div>
+  <//></li>`;
+}
+function StationList() {
+  const stations = useStations();
+  // Most listeners first; the full list below stays alphabetical.
+  const busy = (stations || []).filter(s => s.listeners > 0)
+    .sort((a, b) => b.listeners - a.listeners || a.name.localeCompare(b.name));
+  return html`<main class="list">
+    <h1>Radio</h1>
+    ${busy.length > 0 && html`<section id="live">
+      <h2><span class="pulse"></span>Listening now</h2>
+      <ul>${busy.map(s => html`<${Card} key=${s.name} s=${s} busy />`)}</ul>
+    </section>`}
+    <section id="all">
+      <h2>All stations</h2>
+      <ul>${stations === null ? html`<li class="empty">Loading…</li>`
+        : stations.length ? stations.map(s => html`<${Card} key=${s.name} s=${s} />`)
+        : html`<li class="empty">No stations yet.</li>`}</ul>
+    </section>
+  </main>`;
+}
+
+// ---- full player ---------------------------------------------------------------------------
+function Viz({ name }) {
+  const viz = useRef(), mviz = useRef(), ctl = useRef();
+  const [mode, setMode] = useState(savedMode());
+  const [milkOk, setMilkOk] = useState(true);
+  const change = m => { localStorage.radioViz = m; setMode(m); ctl.current?.setMode(m); };
+  useEffect(() => {
+    ctl.current = mountViz(viz.current, mviz.current, mode,
+      () => engine.isPlaying() && engine.state.station === name,
+      () => { setMilkOk(false); change('spectrum'); });
+    return () => ctl.current.stop();
+  }, [name]);
+  return html`<div id="vizbox" data-mode=${mode}>
+    <canvas ref=${viz} id="viz" aria-hidden="true" hidden=${mode === 'milkdrop'}></canvas>
+    <canvas ref=${mviz} id="mviz" aria-hidden="true" title="Click for the next preset" hidden=${mode !== 'milkdrop'}></canvas>
+    <select id="vizmode" aria-label="Visualizer" value=${mode} onChange=${e => change(e.target.value)}>
+      ${Object.entries(MODES).map(([k, v]) => html`<option value=${k} disabled=${k === 'milkdrop' && !milkOk}>${v}</option>`)}
+    </select>
+  </div>`;
+}
+
+function AutoSkipped({ name, track }) {
+  const [list, setList] = useState([]);
+  useEffect(() => {
+    fetch('/autoskipped/' + encodeURIComponent(name), { cache: 'no-store' })
+      .then(r => r.ok ? r.json() : []).then(setList).catch(() => {});
+  }, [name, track]);
+  if (!list.length) return null;
+  return html`<details><summary>Auto-skipped recordings</summary>
+    <ul>${list.map(e => html`<li>${e.title || '?'} — ${e.album} (skipped ${e.skips} of ${e.plays})</li>`)}</ul>
+  </details>`;
+}
+
+function Player({ name }) {
+  const m = useNowPlaying(name);
+  const eng = useEngine();
+  const [vol, setVol] = useState(engine.getVolume());
+  const tunedHere = eng.wanted && eng.station === name;
+  const p = useSongPos(m);
+  if (m?.missing) return html`<main class="player"><${Link} class="back" href="/">← all stations<//>
+    <h1>${name}</h1><p class="title">No such station</p></main>`;
+  const title = m?.title || (m ? (m.broadcast ? (m.on_air ? 'On air' : 'Off air') : m.listeners ? 'Loading…' : 'Tune in to start') : ' ');
+  return html`<main class="player" style=${{ '--c': m?.color || '#8AFB17' }}>
+    ${!m?.hidden && html`<${Link} class="back" href="/">← all stations<//>`}
+    <h1>${name}</h1>
+    <p class="title">${title}</p>
+    <p class="artist">${[m?.artist, m?.album].filter(Boolean).join(' — ')}</p>
+    <div class="progress" aria-hidden="true" style=${{ visibility: p ? 'visible' : 'hidden' }}>
+      <div class="bar"><div class="fill" style=${{ width: p ? (100 * p.pos / p.len).toFixed(2) + '%' : 0 }}></div></div>
+      <div class="times"><span>${p ? fmt(p.pos) : '0:00'}</span><span>${p ? fmt(p.len) : '0:00'}</span></div>
+    </div>
+    ${(m?.previous?.title || m?.upcoming?.title) && html`<dl class="peek">
+      <dt>Before</dt><dd>${label(m.previous) || '—'}</dd>
+      <dt>Next</dt><dd>${label(m.upcoming) || '—'}</dd>
+    </dl>`}
+    <${Viz} name=${name} />
+    <button type="button" class=${'tune' + (tunedHere ? ' on' : '')}
+      onClick=${() => tunedHere ? engine.stop() : engine.tune(name)}>
+      ${tunedHere ? (eng.reconnecting ? 'Reconnecting…' : 'Stop') : 'Tune in'}</button>
+    <div class="thumbrow"><${Thumbs} name=${name} m=${m} tunedHere=${tunedHere} /></div>
+    <p class="history">${m?.can_skip && m.plays ? `played ${m.plays}× · skipped ${m.skips || 0}×` : ''}</p>
+    <input type="range" min="0" max="1" step="0.05" value=${vol} aria-label="Volume"
+      onInput=${e => { setVol(+e.target.value); engine.setVolume(+e.target.value); }} />
+    <${AutoSkipped} name=${name} track=${m?.track} />
+  </main>`;
+}
+
+// ---- mini player ---------------------------------------------------------------------------
+function MiniBar({ name }) {
+  const m = useNowPlaying(name);
+  const eng = useEngine();
+  const p = useSongPos(m);
+  const now = eng.reconnecting ? 'Reconnecting…' : label(m) || (m?.broadcast ? (m.on_air ? 'On air' : 'Off air') : 'Loading…');
+  return html`<div class="mini" style=${{ '--c': m?.color || '#8AFB17' }} role="region" aria-label="Now playing">
+    <div class="mprog"><div class="fill" style=${{ width: p ? (100 * p.pos / p.len).toFixed(2) + '%' : 0 }}></div></div>
+    <${Link} class="mopen" href=${'/listen/' + encodeURIComponent(name)} aria-label=${'Open ' + name}>
+      <span class="dot"></span>
+      <span class="mtext"><span class="name">${name}</span><span class="now">${now}</span></span>
+    <//>
+    <${Thumbs} name=${name} m=${m} tunedHere=${true} />
+    <button type="button" class="mstop" aria-label="Stop" onClick=${() => engine.stop()}>■</button>
+  </div>`;
+}
+
+// Tab title + lock screen show the song you're listening to, wherever you are in the app.
+// Nothing tuned in: the station on screen, or "Radio" on the list.
+function TunedInfo({ name, path }) {
+  const m = useNowPlaying(name);
+  useEffect(() => {
+    document.title = (m?.title ? m.title + ' · ' : '') + name;
+    engine.setMediaInfo(m?.title, m?.artist, name);
+  }, [m?.title, m?.artist, name, path]);
+  return null;
+}
+
+function App() {
+  const path = usePath();
+  const eng = useEngine();
+  const viewed = stationOf(path);
+  const tuned = eng.wanted ? eng.station : '';
+  const mini = tuned && tuned !== viewed;
+  useEffect(() => { document.body.classList.toggle('has-mini', !!mini); }, [mini]);
+  useEffect(() => { if (!tuned) document.title = viewed || 'Radio'; }, [tuned, viewed]);
+  return html`
+    ${viewed ? html`<${Player} key=${viewed} name=${viewed} />` : html`<${StationList} />`}
+    ${tuned && html`<${TunedInfo} name=${tuned} path=${path} />`}
+    ${mini && html`<${MiniBar} name=${tuned} />`}`;
+}
+
+render(html`<${App} />`, document.getElementById('app'));

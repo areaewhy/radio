@@ -18,7 +18,7 @@ Tests: `dotnet test api`.
 
 | Path | What |
 |---|---|
-| `/` | station list (links, colors, now playing) |
+| `/` | station list (listening now, then all stations A-Z) |
 | `/listen/<name>` | player page for one station, in its color |
 | `/stream/<name>` | 128 kbps MP3 stream |
 | `/nowplaying/<name>` | `{name, color, tracks, listeners, title, artist, album, elapsed, duration, track, previous, upcoming, ...}` |
@@ -41,6 +41,12 @@ Playlist format: see `playlist.example.json` (`url` required; `title`, `artist`,
 Order = play order.
 
 ## Player page
+
+The station list and the player are one page (Preact + htm, vendored in
+`api/Radio.Api/wwwroot/js/vendor`, no build step). The station you tune in keeps playing while
+you browse: a **mini player** pinned to the bottom shows it (song, progress, thumbs, stop; tap
+it for the full player). Opening another station does not switch the audio until you press
+**Tune in** there. Tab title and the phone's lock screen show the song playing.
 
 - **Visualizers**: a dropdown under the song picks Spectrum, Spectrogram, Oscilloscope,
   Vectorscope (stereo), Radial, Level meters, Milkdrop or Off (remembered per browser). All drawn
