@@ -1,0 +1,533 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace Radio.Api;
+
+/// <summary>Talks to the audio engine. Failures are logged and swallowed: the reconcile
+/// loop repairs any station the engine missed.</summary>
+public interface IAudio
+{
+    /// <summary>null = engine unreachable.</summary>
+    Task<List<AudioStatus>?> Status();
+    Task Ensure(string name, bool broadcast);
+    Task Delete(string name);
+    Task Flush(string name, bool skip);
+    Task Skip(string name);
+}
+
+public sealed class Station
+{
+    public required string Name { get; init; }
+    public string Color { get; set; } = "";
+    public List<Track> Tracks { get; set; } = [];
+    public bool Live { get; init; }
+    public List<Track> Fallback { get; set; } = [];
+    public bool Broadcast { get; init; }
+    public int Pos { get; set; }
+    public int FPos { get; set; }
+    public Dictionary<string, Stat> Stats { get; } = [];
+    // Votes on the song now playing; keyed by its URL so a lost "started" event
+    // can never carry votes over to the next song.
+    public string VoteUrl { get; set; } = "";
+    public HashSet<string> Downs { get; } = [];
+    public HashSet<string> Ups { get; } = [];
+    public bool Counted { get; set; }
+}
+
+public sealed partial class StationStore(string dir, IAudio audio, ILogger<StationStore> log)
+{
+    static readonly string[] Palette = ["#8AFB17", "#FF5E5B", "#00CECB", "#FFD23F", "#C77DFF",
+        "#FF8C42", "#3DDC97", "#4EA8DE", "#F15BB5", "#FEE440", "#00F5D4", "#FF70A6"];
+    static readonly JsonSerializerOptions FileJson = new(Json.Options)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    readonly Dictionary<string, Station> stations = [];
+    // One gate for all station state. Held across engine calls on purpose: while a
+    // playlist is replaced, the engine's refill (GET /internal/next) waits for it.
+    readonly SemaphoreSlim gate = new(1, 1);
+
+    [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,39}$")] private static partial Regex NameRx();
+    [GeneratedRegex("^#[0-9a-fA-F]{6}$")] private static partial Regex ColorRx();
+    [GeneratedRegex(@"^https?://\S+$", RegexOptions.IgnoreCase)] private static partial Regex UrlRx();
+    [GeneratedRegex("^[A-Za-z0-9-]{8,64}$")] private static partial Regex SessionRx();
+
+    public static bool ValidName(string n) => NameRx().IsMatch(n);
+
+    /// <summary>Opaque id of a track (MD5 hex, as Liquidsoap's string.digest): a vote names
+    /// it, and a live station's URLs may carry credentials.</summary>
+    public static string TrackId(string url) =>
+        url == "" ? "" : Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes(url)));
+
+    string FilePath(string name, string ext) => Path.Combine(dir, name + ext);
+
+    // ---- load / save -------------------------------------------------------
+
+    public void Load()
+    {
+        Directory.CreateDirectory(dir);
+        foreach (var f in Directory.GetFiles(dir, "*.json").Order())
+        {
+            if (f.EndsWith(".stats.json", StringComparison.Ordinal)) continue;
+            try
+            {
+                var p = ParsePost(File.ReadAllText(f));
+                var s = new Station
+                {
+                    Name = p.Name, Live = p.Live, Broadcast = p.Broadcast,
+                    Color = ColorRx().IsMatch(p.Color) ? p.Color : RandomColor(),
+                    Tracks = p.Tracks, Fallback = p.Fallback ?? [],
+                    Pos = ReadInt(FilePath(p.Name, ".pos")),
+                };
+                foreach (var st in ReadStats(FilePath(p.Name, ".stats.json"))) s.Stats[st.Url] = st;
+                stations[s.Name] = s;
+                log.LogInformation("Station {Name}: {Count} tracks{Kind}", s.Name, s.Tracks.Count,
+                    s.Broadcast ? " (broadcast)" : s.Live ? " (live)" : "");
+            }
+            catch (Exception e)
+            {
+                log.LogError("Skipping {File}: {Message}", Path.GetFileName(f), e.Message);
+            }
+        }
+    }
+
+    static int ReadInt(string f) =>
+        File.Exists(f) && int.TryParse(File.ReadAllText(f).Trim(), out var n) ? n : 0;
+
+    static List<Stat> ReadStats(string f)
+    {
+        try { return File.Exists(f) ? JsonSerializer.Deserialize<List<Stat>>(File.ReadAllText(f), Json.Options) ?? [] : []; }
+        catch (JsonException) { return []; }
+    }
+
+    // Write to a temp file and rename: a crash mid-write never leaves half a file.
+    void WriteFile(string path, string text)
+    {
+        try
+        {
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch (Exception e)
+        {
+            // A failed write (full disk, permissions) must not stop playback or a vote.
+            log.LogWarning("Can't write {File}: {Message}", Path.GetFileName(path), e.Message);
+        }
+    }
+
+    void Save(Station s) => WriteFile(FilePath(s.Name, ".json"), JsonSerializer.Serialize(new
+    {
+        name = s.Name, color = s.Color, tracks = s.Tracks, live = s.Live,
+        fallback = s.Fallback, broadcast = s.Broadcast,
+    }, FileJson));
+
+    void SetPos(Station s, int p)
+    {
+        s.Pos = p;
+        WriteFile(FilePath(s.Name, ".pos"), p.ToString());
+    }
+
+    void SaveStats(Station s) =>
+        WriteFile(FilePath(s.Name, ".stats.json"), JsonSerializer.Serialize(s.Stats.Values, Json.Options));
+
+    static string RandomColor() => Palette[Random.Shared.Next(Palette.Length)];
+
+    // ---- parsing -------------------------------------------------------------
+
+    /// <summary>{name, color?, tracks?, live?, start?, fallback?, broadcast?}; a bare array
+    /// means the station "main". Throws FormatException with a readable message.</summary>
+    public static PlaylistPost ParsePost(string body)
+    {
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(body); }
+        catch (JsonException e) { throw new FormatException("not JSON: " + e.Message); }
+        using (doc)
+        {
+            var r = doc.RootElement;
+            if (r.ValueKind == JsonValueKind.Array)
+                return new("main", "", ParseTracks(r, "tracks"), false, 0, null, false);
+            if (r.ValueKind != JsonValueKind.Object) throw new FormatException("expected an object or an array");
+            if (!r.TryGetProperty("name", out var n) || n.ValueKind != JsonValueKind.String)
+                throw new FormatException("name is required");
+            return new(
+                n.GetString()!.Trim().ToLowerInvariant(),
+                Str(r, "color") ?? "",
+                Has(r, "tracks") ? ParseTracks(r.GetProperty("tracks"), "tracks") : [],
+                Bool(r, "live"),
+                Has(r, "start") ? (r.GetProperty("start").TryGetInt32(out var i) ? i : throw new FormatException("start must be an integer")) : 0,
+                Has(r, "fallback") ? ParseTracks(r.GetProperty("fallback"), "fallback") : null,
+                Bool(r, "broadcast"));
+        }
+    }
+
+    static bool Has(JsonElement o, string p) =>
+        o.TryGetProperty(p, out var v) && v.ValueKind != JsonValueKind.Null;
+
+    static string? Str(JsonElement o, string p)
+    {
+        if (!Has(o, p)) return null;
+        var v = o.GetProperty(p);
+        return v.ValueKind == JsonValueKind.String ? v.GetString() : throw new FormatException($"{p} must be a string");
+    }
+
+    static bool Bool(JsonElement o, string p)
+    {
+        if (!Has(o, p)) return false;
+        var v = o.GetProperty(p);
+        return v.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => throw new FormatException($"{p} must be true or false"),
+        };
+    }
+
+    static List<Track> ParseTracks(JsonElement a, string what)
+    {
+        if (a.ValueKind != JsonValueKind.Array) throw new FormatException($"{what} must be an array");
+        var list = new List<Track>();
+        foreach (var t in a.EnumerateArray())
+        {
+            if (t.ValueKind != JsonValueKind.Object) throw new FormatException($"{what}: each track must be an object");
+            var url = Str(t, "url") ?? throw new FormatException($"{what}: every track needs a url");
+            list.Add(new Track(url, Str(t, "title"), Str(t, "artist"), Str(t, "album")));
+        }
+        return list;
+    }
+
+    // ---- queries ---------------------------------------------------------------
+
+    public async Task<List<(string Name, bool Broadcast)>> Desired()
+    {
+        await gate.WaitAsync();
+        try { return [.. stations.Values.Select(s => (s.Name, s.Broadcast))]; }
+        finally { gate.Release(); }
+    }
+
+    public async Task<bool> Exists(string name)
+    {
+        await gate.WaitAsync();
+        try { return stations.ContainsKey(name); }
+        finally { gate.Release(); }
+    }
+
+    static int Needed(AudioStatus a) => a.Listeners / 2 + 1;
+
+    object InfoOf(Station s, AudioStatus a)
+    {
+        var votesApply = s.VoteUrl != "" && s.VoteUrl == a.Now.Url;
+        var stat = s.Broadcast || a.Now.Url == "" ? null : s.Stats.GetValueOrDefault(a.Now.Url);
+        // The song after this one: the first downloaded-ahead track, else the next
+        // one this station would hand out. Read-only: listeners can't skip ahead.
+        var upcoming = a.Next.Count > 0 ? a.Next[0] : Peek(s);
+        return new
+        {
+            name = s.Name, color = s.Color, tracks = s.Tracks.Count,
+            listeners = a.Listeners, title = a.Now.Title, artist = a.Now.Artist, album = a.Now.Album,
+            hidden = s.Live || s.Broadcast, elapsed = a.Elapsed, duration = a.Duration,
+            broadcast = s.Broadcast, on_air = a.OnAir,
+            track = TrackId(a.Now.Url),
+            can_skip = !s.Live && !s.Broadcast,
+            downs = votesApply ? s.Downs.Count : 0, ups = votesApply ? s.Ups.Count : 0,
+            needed = s.Broadcast ? 1 : Needed(a),
+            plays = stat?.Plays ?? 0, skips = stat?.Skips ?? 0,
+            previous = a.Previous, upcoming,
+        };
+    }
+
+    static TitleArtist Peek(Station s)
+    {
+        int n = s.Tracks.Count, m = s.Fallback.Count;
+        Track? t = s.Broadcast ? null
+            : s.Live && s.Pos >= n ? (m > 0 ? s.Fallback[s.FPos % m] : null)
+            : n > 0 ? s.Tracks[s.Pos % n] : null;
+        return new TitleArtist(t?.Title ?? "", t?.Artist ?? "");
+    }
+
+    static AudioStatus StatusFor(Station s, IEnumerable<AudioStatus>? all) =>
+        all?.FirstOrDefault(a => a.Name == s.Name) ?? AudioStatus.Idle(s.Name, s.Broadcast);
+
+    /// <summary>Public list: live and broadcast stations are secret (reachable only by name).</summary>
+    public async Task<List<object>> List(IEnumerable<AudioStatus>? all)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            return [.. stations.Values.Where(s => !s.Live && !s.Broadcast)
+                .OrderBy(s => s.Name, StringComparer.Ordinal)
+                .Select(s => InfoOf(s, StatusFor(s, all)))];
+        }
+        finally { gate.Release(); }
+    }
+
+    public async Task<object?> Info(string name, IEnumerable<AudioStatus>? all)
+    {
+        await gate.WaitAsync();
+        try { return stations.TryGetValue(name, out var s) ? InfoOf(s, StatusFor(s, all)) : null; }
+        finally { gate.Release(); }
+    }
+
+    public async Task<List<object>?> AutoSkipped(string name)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            return stations.TryGetValue(name, out var s)
+                ? [.. s.Stats.Values.Where(e => e.AutoSkip)
+                    .Select(e => (object)new { title = e.Title, artist = e.Artist, album = e.Album, plays = e.Plays, skips = e.Skips })]
+                : null;
+        }
+        finally { gate.Release(); }
+    }
+
+    // ---- engine callbacks --------------------------------------------------------
+
+    /// <summary>Next track for the engine. Position counts tracks handed out, so the engine's
+    /// few downloaded-ahead tracks are skipped after it restarts. A live station plays its
+    /// queue once, then loops its fallback.</summary>
+    public async Task<Track?> Next(string name)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.TryGetValue(name, out var s) || s.Broadcast) return null;
+            int n = s.Tracks.Count;
+            if (s.Live && s.Pos >= n)
+            {
+                int m = s.Fallback.Count;
+                if (m == 0) return null;
+                var f = s.Fallback[s.FPos % m];
+                s.FPos++;
+                return f;
+            }
+            if (n == 0) return null;
+            if (s.Live)
+            {
+                var t = s.Tracks[s.Pos % n];
+                SetPos(s, s.Pos + 1);
+                return t;
+            }
+            // Pass over recordings voted off often enough (all of them: play anyway).
+            for (int tries = 1; ; tries++)
+            {
+                var t = s.Tracks[s.Pos % n];
+                SetPos(s, (s.Pos + 1) % n);
+                if (tries >= n || !(s.Stats.GetValueOrDefault(t.Url)?.AutoSkip ?? false)) return t;
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>The engine started a song: reset votes, count a play if someone is listening.</summary>
+    public async Task Started(string name, string url, int listeners)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.TryGetValue(name, out var s) || url == s.VoteUrl) return;
+            s.VoteUrl = url;
+            s.Downs.Clear();
+            s.Ups.Clear();
+            s.Counted = listeners > 0;
+            if (s.Counted) Bump(s, url, 1, 0, 0);
+        }
+        finally { gate.Release(); }
+    }
+
+    // Add to a recording's counts (live stations keep none: their URLs may carry credentials).
+    void Bump(Station s, string url, int dp, int ds, int du)
+    {
+        if (s.Live || s.Broadcast || url == "") return;
+        if (!s.Stats.TryGetValue(url, out var e))
+        {
+            var t = s.Tracks.FirstOrDefault(x => x.Url == url);
+            e = s.Stats[url] = new Stat { Url = url, Title = t?.Title ?? "", Artist = t?.Artist ?? "", Album = t?.Album ?? "" };
+        }
+        e.Plays += dp;
+        e.Skips += ds;
+        e.Ups = Math.Max(0, e.Ups + du);
+        SaveStats(s);
+    }
+
+    // ---- votes -------------------------------------------------------------------
+
+    public sealed record VoteResult(int Code, object Body);
+
+    /// <summary>Thumbs: down is a skip vote, skipped once more than half of the current
+    /// listeners vote down (at least 1); up is a tally and takes back that session's down.
+    /// Live stations mirror jellytune, so their songs can't be voted on.</summary>
+    public async Task<VoteResult?> Vote(string name, string body, AudioStatus? status)
+    {
+        string session, track, kind;
+        try
+        {
+            using var d = JsonDocument.Parse(body);
+            session = Str(d.RootElement, "session") ?? throw new FormatException("session is required");
+            track = Str(d.RootElement, "track") ?? throw new FormatException("track is required");
+            kind = Str(d.RootElement, "vote") ?? throw new FormatException("vote is required");
+        }
+        catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException)
+        {
+            return new(400, new { message = "bad vote: " + e.Message });
+        }
+        if (!SessionRx().IsMatch(session)) return new(400, new { message = "bad vote: session must be 8-64 of A-Z a-z 0-9 -" });
+        if (kind is not ("up" or "down")) return new(400, new { message = "bad vote: vote must be up or down" });
+
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.TryGetValue(name, out var s)) return null;
+            var a = status ?? AudioStatus.Idle(name, s.Broadcast);
+            var url = a.Now.Url;
+            string result;
+            if (s.Live || s.Broadcast) result = "unsupported";
+            else if (!a.Playing || url == "") result = "idle";
+            else if (TrackId(url) != track) result = "changed";
+            else
+            {
+                if (s.VoteUrl != url)
+                {
+                    // The "started" event was missed (API restarting): start this song's tally now.
+                    s.VoteUrl = url;
+                    s.Downs.Clear();
+                    s.Ups.Clear();
+                    s.Counted = false;
+                }
+                if (kind == "up")
+                {
+                    if (s.Ups.Add(session))
+                    {
+                        s.Downs.Remove(session);
+                        Bump(s, url, 0, 0, 1);
+                    }
+                    result = "counted";
+                }
+                else
+                {
+                    if (s.Ups.Remove(session)) Bump(s, url, 0, 0, -1);
+                    s.Downs.Add(session);
+                    if (s.Downs.Count >= Needed(a))
+                    {
+                        log.LogInformation("Station {Name}: skipped {Title} ({Votes} votes)", name, a.Now.Title, s.Downs.Count);
+                        // A song that started to an empty room counts as played once it's skipped.
+                        Bump(s, url, s.Counted ? 0 : 1, 1, 0);
+                        s.Counted = true;
+                        s.Downs.Clear();
+                        await audio.Skip(name);
+                        result = "skipped";
+                    }
+                    else result = "counted";
+                }
+            }
+            int code = result is "skipped" or "counted" ? 200 : result == "changed" ? 409 : 400;
+            return new(code, new { result, downs = s.Downs.Count, ups = s.Ups.Count, needed = Needed(a) });
+        }
+        finally { gate.Release(); }
+    }
+
+    // ---- playlist changes --------------------------------------------------------
+
+    public sealed record Change(int Code, string Message);
+
+    /// <summary>POST /playlist. Same name overwrites.</summary>
+    public async Task<Change> Upsert(PlaylistPost p)
+    {
+        if (!ValidName(p.Name)) return Bad($"name must be 1-40 of a-z, 0-9, - (got \"{p.Name}\")");
+        if (p.Color != "" && !ColorRx().IsMatch(p.Color)) return Bad($"color must be #RRGGBB (got \"{p.Color}\")");
+        // A live station may be emptied (it then plays its fallback); a playlist may not.
+        if (p.Tracks.Count == 0 && !p.Live && !p.Broadcast) return Bad("no tracks");
+        if (p.Broadcast && p.Tracks.Count > 0) return Bad("a broadcast station has no tracks");
+        // Only web URLs: no file://, no other protocols or local paths.
+        var bad = p.Tracks.Concat(p.Fallback ?? []).Where(t => !UrlRx().IsMatch(t.Url)).ToList();
+        if (bad.Count > 0) return Bad($"{bad.Count} track url(s) not http(s), e.g. \"{bad[0].Url}\"");
+
+        // Read before taking the gate: a live replace needs to know what is playing.
+        var all = p.Live ? await audio.Status() : null;
+
+        await gate.WaitAsync();
+        try
+        {
+            if (stations.TryGetValue(p.Name, out var s))
+            {
+                if (p.Broadcast != s.Broadcast)
+                    return Bad($"{p.Name} is {(s.Broadcast ? "a broadcast" : "not a broadcast")} station");
+                if (p.Color != "") s.Color = p.Color;
+                if (!s.Broadcast) await Replace(s, p, StatusFor(s, all));
+                Save(s);
+                return new(200, s.Broadcast ? $"{s.Name}: broadcast, {s.Color}"
+                    : $"{s.Name}: replaced, {p.Tracks.Count} tracks, {s.Color}" +
+                      (s.Live ? $", {s.Fallback.Count} fallback" : "; starts after the current song"));
+            }
+            s = new Station
+            {
+                Name = p.Name, Color = p.Color != "" ? p.Color : RandomColor(),
+                Tracks = p.Tracks, Live = p.Live || p.Broadcast, Broadcast = p.Broadcast,
+                Fallback = p.Fallback ?? [],
+            };
+            // A new live station starts at the song jellytune is playing now.
+            SetPos(s, s.Live && !s.Broadcast && p.Start >= 0 && p.Start < p.Tracks.Count ? p.Start : 0);
+            stations[s.Name] = s;
+            Save(s);
+            await audio.Ensure(s.Name, s.Broadcast);
+            return new(201, s.Broadcast ? $"{s.Name}: created, broadcast at /live/{s.Name}, {s.Color}"
+                : $"{s.Name}: created, {s.Tracks.Count} tracks, {s.Color}");
+        }
+        finally { gate.Release(); }
+
+        static Change Bad(string m) => new(400, "bad playlist: " + m);
+    }
+
+    async Task Replace(Station s, PlaylistPost p, AudioStatus a)
+    {
+        s.Tracks = p.Tracks;
+        if (p.Fallback is not null)
+        {
+            s.Fallback = p.Fallback;
+            s.FPos = 0;
+        }
+        bool skip;
+        if (!s.Live)
+        {
+            SetPos(s, 0);   // current song finishes, then the new list from the top
+            skip = false;
+        }
+        else if (p.Tracks.Count == 0)
+        {
+            SetPos(s, 0);   // nothing live (or streaming switched off): fallback, now
+            skip = true;
+        }
+        else
+        {
+            var start = p.Start < 0 || p.Start >= p.Tracks.Count ? 0 : p.Start;
+            var playing = a.Playing && a.Now.Url == p.Tracks[start].Url;
+            // Same song still on: carry on with the new queue; else jump to it now.
+            SetPos(s, playing ? start + 1 : start);
+            skip = !playing;
+        }
+        await audio.Flush(s.Name, skip);   // drop downloaded-ahead tracks
+    }
+
+    /// <summary>DELETE /playlist/name: stops the station and removes its files.</summary>
+    public async Task<bool> Delete(string name)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.Remove(name)) return false;
+            foreach (var ext in new[] { ".json", ".pos", ".stats.json" })
+            {
+                try { File.Delete(FilePath(name, ext)); }
+                catch (Exception e) { log.LogWarning("Can't delete {Name}{Ext}: {Message}", name, ext, e.Message); }
+            }
+            log.LogInformation("Station {Name}: deleted", name);
+        }
+        finally { gate.Release(); }
+        await audio.Delete(name);
+        return true;
+    }
+}

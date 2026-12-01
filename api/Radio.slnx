@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Radio.Api.Tests/Radio.Api.Tests.csproj" />
+  <Project Path="Radio.Api/Radio.Api.csproj" />
+</Solution>

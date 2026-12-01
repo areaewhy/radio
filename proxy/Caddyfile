@@ -1,0 +1,24 @@
+# Front door: streams and broadcast ingest go to the audio engine, everything else to
+# the API. Restarting the API never touches a stream. Docs:
+# https://caddyserver.com/docs/caddyfile/directives/reverse_proxy
+{
+	admin off
+	auto_https off
+}
+
+:8000 {
+	@audio path /stream/* /live/*
+	handle @audio {
+		reverse_proxy audio:8000 {
+			# Send audio as it arrives; no buffering.
+			flush_interval -1
+		}
+	}
+	# Engine callbacks are internal only (the API also checks the port).
+	handle /internal/* {
+		respond 404
+	}
+	handle {
+		reverse_proxy api:8080
+	}
+}

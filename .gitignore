@@ -3,3 +3,6 @@
 __pycache__/
 andymp3.py
 .env
+!api/**/*.json
+bin/
+obj/

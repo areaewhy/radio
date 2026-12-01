@@ -1,9 +1,20 @@
 # radio
 
-One container, any number of **stations**. Each station plays its JSON playlist top to
-bottom (looping) on its own live timeline: every listener of a station hears the same
-moment. Built on [Liquidsoap 2.4](https://www.liquidsoap.info/doc-2.4.6/)
-(`request.dynamic`, `output.harbor`, `harbor.http.register`).
+Any number of **stations**. Each station plays its JSON playlist top to bottom (looping) on
+its own live timeline: every listener of a station hears the same moment.
+
+Three containers (`docker-compose.yml`), so the app can be updated without interrupting audio:
+
+| Service | Folder | What |
+|---|---|---|
+| `radio` | `proxy/` | [Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy): `/stream/*`, `/live/*` -> `audio`; the rest -> `api`. Rarely changes. |
+| `api` | `api/` | .NET 10 [minimal API](https://learn.microsoft.com/aspnet/core/fundamentals/minimal-apis): pages, stations, votes, stats, playlist changes. Owns `/data`. |
+| `audio` | `audio/` | [Liquidsoap 2.4](https://www.liquidsoap.info/doc-2.4.6/): decodes, encodes, clocks and serves the streams. Asks the API for each next track. |
+
+`docker compose pull && docker compose up -d` restarts only changed images. An `api` update is
+not heard: the engine keeps `PREFETCH` tracks downloaded ahead, and streams never pass through
+the API. The API re-syncs the engine's stations every 5 s, so either can restart in any order.
+Tests: `dotnet test api`.
 
 | Path | What |
 |---|---|
@@ -163,7 +174,8 @@ To rotate: new token in step 1, new hash in step 3, `docker compose up -d`, and 
   `LOCAL_POST_ONLY`; if you use both, put a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/)
   policy on that hostname.
 - Station names are `a-z 0-9 -`, colors `#RRGGBB`; pages insert text with `textContent`.
-- The container runs as the non-root `liquidsoap` user and only writes to its `/data` volume.
+- All containers run as non-root users; only `api` writes, to its `/data` volume (uid 100:101).
+- The engine's control port (8001) and the API's callback port (8081) are not routed by the proxy.
 - **No listener cap.** Liquidsoap's built-in server cannot limit or kick listeners. Each listener
   costs 128 kbps of upload; if that matters, cap the server's upload with your router's QoS, or
   put Icecast (which has `<max-listeners>`) in front.
@@ -187,8 +199,9 @@ No open ports on your router, your home IP stays hidden, and HTTPS is handled by
 3. On the server: `docker compose --profile tunnel pull && docker compose --profile tunnel up -d`.
 4. From your machine: `python playlist.py push https://radio.<yourdomain> acdc.json --name acdc`.
 
-Image: `ghcr.io/areaewhy/radio` (amd64 + arm64), built by `.github/workflows/image.yml` on every
-push to `main`. Quick test without an account: `cloudflared tunnel --url http://localhost:80`
+Images: `ghcr.io/areaewhy/radio:proxy`, `:api`, `:audio` (amd64 + arm64), built by
+`.github/workflows/image.yml` on every push to `main` after the API tests pass. (`:latest` is the
+old single-container image and no longer updated.) Quick test without an account: `cloudflared tunnel --url http://localhost:80`
 gives a random `trycloudflare.com` URL.
 
 Caveat: Cloudflare's [CDN terms](https://www.cloudflare.com/service-specific-terms-application-services/)

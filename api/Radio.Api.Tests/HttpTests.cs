@@ -1,0 +1,143 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Radio.Api.Tests;
+
+public sealed class HttpTests : IDisposable
+{
+    const string Token = "test-token";
+    readonly string dir = Path.Combine(Path.GetTempPath(), "radio-http-" + Guid.NewGuid().ToString("N"));
+    readonly FakeAudio audio = new();
+    readonly List<WebApplicationFactory<Program>> factories = [];
+
+    HttpClient Client(string localPostOnly = "false", int internalPort = 0)
+    {
+        var f = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("DATA_DIR", dir);
+            b.UseSetting("PLAYLIST_TOKEN_MD5", Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes(Token))));
+            b.UseSetting("LOCAL_POST_ONLY", localPostOnly);
+            // TestServer connections report local port 0.
+            b.UseSetting("INTERNAL_PORT", internalPort.ToString());
+            b.ConfigureTestServices(s => s.AddSingleton<IAudio>(audio));
+        });
+        factories.Add(f);
+        return f.CreateClient();
+    }
+
+    public void Dispose()
+    {
+        foreach (var f in factories) f.Dispose();
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+    }
+
+    static HttpRequestMessage PostPlaylist(string body, string? token = Token)
+    {
+        var r = new HttpRequestMessage(HttpMethod.Post, "/playlist") { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        if (token is not null) r.Headers.Authorization = new("Bearer", token);
+        return r;
+    }
+
+    const string Rock = """{"name":"rock","tracks":[{"url":"https://x/a.mp3","title":"A","artist":"Band"}]}""";
+
+    [Fact]
+    public async Task Playlist_changes_need_the_token()
+    {
+        var c = Client();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.SendAsync(PostPlaylist(Rock, token: null))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.SendAsync(PostPlaylist(Rock, token: "wrong"))).StatusCode);
+        var ok = await c.SendAsync(PostPlaylist(Rock));
+        Assert.Equal(HttpStatusCode.Created, ok.StatusCode);
+        Assert.StartsWith("rock: created, 1 tracks, #", (await ok.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task Local_post_only_refuses_requests_through_cloudflare()
+    {
+        var c = Client(localPostOnly: "true");
+        var r = PostPlaylist(Rock);
+        r.Headers.Add("cf-ray", "abc");
+        Assert.Equal(HttpStatusCode.Forbidden, (await c.SendAsync(r)).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await c.SendAsync(PostPlaylist(Rock))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Stations_and_nowplaying_keep_the_page_contract()
+    {
+        var c = Client();
+        await c.SendAsync(PostPlaylist(Rock));
+        audio.Playing("rock", "https://x/a.mp3", listeners: 2);
+
+        var list = await c.GetFromJsonAsync<JsonElement>("/stations");
+        var s = list[0];
+        string[] keys = ["name", "color", "tracks", "listeners", "title", "artist", "album", "hidden",
+            "elapsed", "duration", "broadcast", "on_air", "track", "can_skip", "downs", "ups", "needed",
+            "plays", "skips", "previous", "upcoming"];
+        Assert.Equal(keys.Order(), s.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(2, s.GetProperty("listeners").GetInt32());
+        Assert.Equal(StationStoreTrackId("https://x/a.mp3"), s.GetProperty("track").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/nowplaying/rock")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync("/nowplaying/nope")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Stations_still_answer_when_the_audio_engine_is_down()
+    {
+        var c = Client();
+        await c.SendAsync(PostPlaylist(Rock));
+        audio.Statuses = null;
+
+        var s = (await c.GetFromJsonAsync<JsonElement>("/stations"))[0];
+
+        Assert.Equal(0, s.GetProperty("listeners").GetInt32());
+        Assert.Equal(-1, s.GetProperty("elapsed").GetDouble());
+    }
+
+    [Fact]
+    public async Task Pages_are_served()
+    {
+        var c = Client();
+        foreach (var path in new[] { "/", "/listen/rock", "/broadcast/mic" })
+        {
+            var r = await c.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+            Assert.Contains("<html", await r.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task Engine_callbacks_only_answer_on_the_internal_port()
+    {
+        var pub = Client(internalPort: 8081);   // request arrives on port 0, not 8081
+        await pub.SendAsync(PostPlaylist(Rock));
+        Assert.Equal(HttpStatusCode.NotFound, (await pub.GetAsync("/internal/next/rock")).StatusCode);
+
+        var engine = Client(internalPort: 0);
+        var t = await engine.GetFromJsonAsync<JsonElement>("/internal/next/rock");
+        Assert.Equal("https://x/a.mp3", t.GetProperty("url").GetString());
+        Assert.Equal(HttpStatusCode.NoContent, (await engine.GetAsync("/internal/next/nope")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Delete_needs_the_token_and_removes_the_station()
+    {
+        var c = Client();
+        await c.SendAsync(PostPlaylist(Rock));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.DeleteAsync("/playlist/rock")).StatusCode);
+
+        var del = new HttpRequestMessage(HttpMethod.Delete, "/playlist/rock");
+        del.Headers.Authorization = new("Bearer", Token);
+        Assert.Equal(HttpStatusCode.OK, (await c.SendAsync(del)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync("/nowplaying/rock")).StatusCode);
+    }
+
+    static string StationStoreTrackId(string url) => StationStore.TrackId(url);
+}

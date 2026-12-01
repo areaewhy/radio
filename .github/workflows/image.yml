@@ -1,4 +1,6 @@
-# Builds the multi-arch image and pushes it to GitHub Container Registry.
+# Tests the API, then builds the three multi-arch images and pushes them to GitHub
+# Container Registry as tags of one package: radio:audio, radio:api, radio:proxy
+# (radio:latest stays the old single-container image).
 # Docs: https://docs.github.com/en/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions
 name: image
 on:
@@ -9,8 +11,20 @@ permissions:
   contents: read
   packages: write
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test api
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        part: [audio, api, proxy]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -25,14 +39,14 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest
-            type=sha
+            type=raw,value=${{ matrix.part }}
+            type=sha,prefix=${{ matrix.part }}-sha-
       - uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.part }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.part }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.part }}

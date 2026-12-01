@@ -1,20 +1,40 @@
+# Three containers so the app can be updated without interrupting audio:
+#   radio (Caddy)  front door; /stream/* and /live/* -> audio, the rest -> api
+#   api   (.NET)   pages, stations, votes, stats, playlist changes; owns /data
+#   audio (Liquidsoap) decodes, encodes, clocks and serves the streams
+# Update: docker compose pull && docker compose up -d   (only changed images restart;
+# an api-only update is not heard by listeners).
 services:
   radio:
-    image: ghcr.io/areaewhy/radio:latest   # server: docker compose pull
-    build: .                               # local:  docker compose up -d --build
+    image: ghcr.io/areaewhy/radio:proxy    # server: docker compose pull
+    build: ./proxy                         # local:  docker compose up -d --build
     restart: unless-stopped
     ports:
       # Localhost only by default: reachable from this machine (and a cloudflared
       # on it), not from the LAN. BIND=0.0.0.0 to accept direct traffic.
       - "${BIND:-127.0.0.1}:80:8000"
+    depends_on: [api, audio]
+
+  api:
+    image: ghcr.io/areaewhy/radio:api
+    build: ./api
+    restart: unless-stopped
     environment:
       # MD5 of your POST token (README > Token). Unset = stations can't be changed.
       PLAYLIST_TOKEN_MD5: ${PLAYLIST_TOKEN_MD5:-}
-      BITRATE: "128"
-      PREFETCH: "3"        # tracks downloaded ahead of the one playing
       LOCAL_POST_ONLY: "false"  # "true": refuse POST /playlist that came through Cloudflare
     volumes:
-      - radio-data:/data   # stations, playlists, play positions
+      - radio-data:/data   # stations, playlists, play positions, vote stats
+
+  audio:
+    image: ghcr.io/areaewhy/radio:audio
+    build: ./audio
+    restart: unless-stopped
+    environment:
+      # Broadcast source clients send the token as their password.
+      PLAYLIST_TOKEN_MD5: ${PLAYLIST_TOKEN_MD5:-}
+      BITRATE: "128"
+      PREFETCH: "3"        # tracks downloaded ahead; also how long an api restart can take unheard
 
   # Optional: `docker compose --profile tunnel up -d`. Needs TUNNEL_TOKEN in .env
   # (Cloudflare dashboard > Zero Trust > Networks > Tunnels > create; public

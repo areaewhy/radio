@@ -1,0 +1,232 @@
+# Radio audio engine: decodes, encodes and clocks every station, and serves the
+# streams (/stream/<name>) and broadcast ingest (/live/<name>) on PORT.
+# Everything else (pages, playlists, votes, stats) is the .NET API, which drives
+# this process through the internal port. Docs: https://www.liquidsoap.info/doc-2.4.6/
+
+settings.log.stdout := true
+settings.log.file := false
+
+port = int_of_string(environment.get(default="8000", "PORT"))
+# Internal control port: only the API calls it. Never route it from the proxy.
+control_port = int_of_string(environment.get(default="8001", "CONTROL_PORT"))
+api = environment.get(default="http://api:8081", "API_URL")
+bitrate = int_of_string(environment.get(default="128", "BITRATE"))
+prefetch = int_of_string(environment.get(default="3", "PREFETCH"))
+# MD5 of the token: a broadcast source client sends the token as its password.
+token_md5 = string.case(lower=true,
+  string.trim(environment.get(default="", "PLAYLIST_TOKEN_MD5")))
+def token_ok(given) = token_md5 != "" and given != "" and string.digest(given) == token_md5 end
+# Jellytune streams are extension-less Opus/WebM or M4A: tell the downloader.
+settings.http.mime.extnames := list.append(
+  [("audio/webm", "webm"), ("audio/mp4", "m4a")], settings.http.mime.extnames())
+
+stations = ref([])
+
+def track_request(t) =
+  meta = [("title", t.title ?? ""), ("artist", t.artist ?? ""), ("album", t.album ?? "")]
+  meta = list.filter(fun (kv) -> snd(kv) != "", meta)
+  meta = list.add(("radio_url", t.url), meta)   # identifies the playing track
+  ann = string.concat(separator=",",
+    list.map(fun (kv) -> "#{fst(kv)}=\"#{string.escape(snd(kv))}\"", meta))
+  request.create("annotate:#{ann}:#{t.url}")
+end
+
+# The API decides what plays next. 204 / error = nothing now (retried shortly);
+# what is already queued keeps playing, so an API restart is not heard.
+def next_from_api(name) =
+  try
+    r = http.get(timeout=5., "#{api}/internal/next/#{name}")
+    if r.status_code == 200 then
+      let json.parse (t : {url: string, title: string?, artist: string?, album: string?}) = r
+      track_request(t)
+    else null end
+  catch err do
+    log.important("Station #{name}: next track unavailable (#{err.message})")
+    null
+  end
+end
+
+def report_started(name, track_url, listeners) =
+  try
+    ignore(http.post(timeout=3., headers=[("Content-Type", "application/json")],
+      data=json.stringify({url=track_url, listeners=listeners}),
+      "#{api}/internal/started/#{name}"))
+  catch err do
+    log.important("Station #{name}: could not report track start (#{err.message})")
+  end
+end
+
+def make_output(name, src, listeners) =
+  out = output.harbor(
+    %ffmpeg(format="mp3", %audio(codec="libmp3lame", b="#{bitrate}k")),
+    port=port, mount="stream/#{name}", format="audio/mpeg", src)
+  out.on_connect(synchronous=false, fun (_) -> listeners := listeners() + 1)
+  out.on_disconnect(synchronous=false,
+    fun (_) -> listeners := if listeners() > 0 then listeners() - 1 else 0 end)
+  out
+end
+
+def make_station(name) =
+  listeners = ref(0)
+  now = ref([])
+  prev = ref([])
+  # Only fetch new tracks while someone is listening: an idle station finishes
+  # what it already downloaded, then plays silence. Keeps source-site load low.
+  queue = request.dynamic(prefetch=prefetch, retry_delay=1.,
+    available={listeners() > 0}, {next_from_api(name)})
+  src = mksafe(queue)
+  src.on_metadata(synchronous=false, fun (m) -> begin
+    cur = now()
+    if m["radio_url"] != cur["radio_url"] then
+      prev := cur
+      report_started(name, m["radio_url"], listeners())
+    end
+    now := m
+  end)
+  out = make_output(name, src, listeners)
+  def peek() =
+    q = queue.queue()
+    if list.length(q) > 0 then
+      m = request.metadata(list.hd(q))
+      [{title=m["title"], artist=m["artist"]}]
+    else [] end
+  end
+  def flush(skip) =
+    queue.set_queue([])   # drop prefetched tracks
+    if skip then queue.skip() end
+  end
+  log.important("Station #{name}: up")
+  {name=name, broadcast=false, listeners=listeners, now=now, prev=prev,
+   playing=queue.is_ready, elapsed=queue.elapsed, duration=queue.duration,
+   on_air={false}, peek=peek, flush=flush, skip={queue.skip()},
+   stop={out.shutdown()}}
+end
+
+# Plays what a source client (BUTT, ffmpeg, the broadcast page) sends to
+# /live/<name> with the token as its password; silence when nobody is sending.
+def make_broadcast(name) =
+  listeners = ref(0)
+  now = ref([])
+  prev = ref([])
+  on_air = ref(false)
+  # buffer: seconds held before playing; less = lower delay, more = rides out hiccups.
+  live = input.harbor(port=port, "live/#{name}", buffer=4., max=10.,
+    auth=fun (l) -> begin
+      ok = token_ok(l.password)
+      if not ok then log.important("Broadcast #{name}: refused #{l.address}") end
+      ok
+    end)
+  live.on_connect(synchronous=false, fun (_) -> begin
+    log.important("Broadcast #{name}: on air")
+    on_air := true
+  end)
+  live.on_disconnect(synchronous=false, fun () -> begin
+    log.important("Broadcast #{name}: off air")
+    on_air := false
+    now := []
+  end)
+  live.on_metadata(synchronous=false, fun (m) -> begin
+    cur = now()
+    if m["title"] != cur["title"] then prev := cur end
+    now := m
+  end)
+  out = make_output(name, mksafe(live), listeners)
+  log.important("Station #{name}: broadcast")
+  {name=name, broadcast=true, listeners=listeners, now=now, prev=prev,
+   playing={false}, elapsed={-1.}, duration={-1.},
+   on_air={on_air()}, peek={[]}, flush=fun (_) -> (), skip={()},
+   stop={out.shutdown()}}
+end
+
+# [] or [station]
+def find(name) =
+  list.map(snd, list.filter(fun (kv) -> fst(kv) == name, stations()))
+end
+
+# --- internal control API (CONTROL_PORT) ----------------------------------
+def send_json(res, code, v) =
+  res.status_code(code)
+  res.content_type("application/json")
+  res.data(v)
+end
+def message(res, code, msg) = send_json(res, code, json.stringify({message = msg})) end
+def valid_name(n) = r/^[a-z0-9][a-z0-9-]{0,39}$/.test(n) end
+
+def status(s) =
+  m = s.now()
+  p = s.prev()
+  {name=s.name, broadcast=s.broadcast, listeners=s.listeners(), playing=s.playing(),
+   elapsed=if s.playing() then s.elapsed() else -1. end,
+   duration=if s.playing() then s.duration() else -1. end,
+   on_air=s.on_air(),
+   now={url=m["radio_url"], title=m["title"], artist=m["artist"], album=m["album"]},
+   previous={title=p["title"], artist=p["artist"]},
+   next=s.peek()}
+end
+
+harbor.http.register(port=control_port, method="GET", "/internal/status", fun (_, res) ->
+  send_json(res, 200, json.stringify(list.map(fun (kv) -> status(snd(kv)), stations()))))
+
+# PUT /internal/stations/<name>  {"broadcast": bool}  creates it (idempotent).
+harbor.http.register(port=control_port, method="PUT", "/internal/stations/:name",
+  fun (req, res) -> begin
+    name = list.assoc(default="", "name", req.query)
+    try
+      let json.parse (b : {broadcast: bool}) = req.body()
+      s = find(name)
+      if not valid_name(name) then message(res, 400, "bad name")
+      elsif list.length(s) > 0 then
+        if list.hd(s).broadcast == b.broadcast then message(res, 200, "#{name}: exists")
+        else message(res, 409, "#{name}: exists as the other kind") end
+      else
+        s = if b.broadcast then make_broadcast(name) else make_station(name) end
+        stations := list.add((name, s), stations())
+        message(res, 201, "#{name}: created")
+      end
+    catch err do
+      message(res, 400, "bad request: #{err.message}")
+    end
+  end)
+
+harbor.http.register(port=control_port, method="DELETE", "/internal/stations/:name",
+  fun (req, res) -> begin
+    name = list.assoc(default="", "name", req.query)
+    s = find(name)
+    if list.length(s) == 0 then message(res, 404, "no station #{name}") else
+      stations := list.filter(fun (kv) -> fst(kv) != name, stations())
+      st = list.hd(s)
+      st.stop()
+      log.important("Station #{name}: stopped")
+      message(res, 200, "#{name}: stopped")
+    end
+  end)
+
+# POST /internal/stations/<name>/flush  {"skip": bool}: drop queued tracks (new
+# playlist); skip = also end the current song now.
+harbor.http.register(port=control_port, method="POST", "/internal/stations/:name/flush",
+  fun (req, res) -> begin
+    s = find(list.assoc(default="", "name", req.query))
+    if list.length(s) == 0 then message(res, 404, "no such station") else
+      try
+        let json.parse (b : {skip: bool}) = req.body()
+        st = list.hd(s)
+        st.flush(b.skip)
+        message(res, 200, "flushed")
+      catch err do
+        message(res, 400, "bad request: #{err.message}")
+      end
+    end
+  end)
+
+harbor.http.register(port=control_port, method="POST", "/internal/stations/:name/skip",
+  fun (req, res) -> begin
+    s = find(list.assoc(default="", "name", req.query))
+    if list.length(s) == 0 then message(res, 404, "no such station") else
+      st = list.hd(s)
+      st.skip()
+      message(res, 200, "skipped")
+    end
+  end)
+
+# Keeps the process alive (and the HTTP servers up) when no station exists yet.
+output.dummy(blank())

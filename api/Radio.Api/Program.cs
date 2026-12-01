@@ -1,0 +1,130 @@
+// Radio API: pages, station lists, votes, stats and playlist changes. The audio engine
+// (Liquidsoap) streams; the proxy (Caddy) sends /stream/* and /live/* to it and
+// everything else here. Docs: https://learn.microsoft.com/aspnet/core/fundamentals/minimal-apis
+using System.Security.Cryptography;
+using System.Text;
+using Radio.Api;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.UseUrls(
+    $"http://*:{builder.Configuration.GetValue("PUBLIC_PORT", 8080)}",
+    $"http://*:{builder.Configuration.GetValue("INTERNAL_PORT", 8081)}");
+builder.Services.AddHttpClient<IAudio, AudioClient>((sp, c) =>
+{
+    c.BaseAddress = new Uri(sp.GetRequiredService<IConfiguration>()["AUDIO_URL"] ?? "http://audio:8001");
+    c.Timeout = TimeSpan.FromSeconds(3);
+});
+builder.Services.AddSingleton(sp =>
+{
+    var dir = sp.GetRequiredService<IConfiguration>()["DATA_DIR"] ?? "/data/stations";
+    var s = new StationStore(dir, sp.GetRequiredService<IAudio>(), sp.GetRequiredService<ILogger<StationStore>>());
+    s.Load();
+    return s;
+});
+builder.Services.AddHostedService<Reconciler>();
+
+var app = builder.Build();
+var cfg = app.Configuration;
+// Engine callbacks only. Never routed by the proxy, and checked per request below.
+int internalPort = cfg.GetValue("INTERNAL_PORT", 8081);
+// MD5 of the POST token (README > Token). Empty = changes disabled.
+string tokenMd5 = (cfg["PLAYLIST_TOKEN_MD5"] ?? "").Trim().ToLowerInvariant();
+// true: refuse changes that came through Cloudflare; only callers on the box / LAN.
+bool localPostOnly = cfg["LOCAL_POST_ONLY"] == "true";
+var www = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
+
+IResult Json(object body, int code = 200) => Results.Json(body, Radio.Api.Json.Options, statusCode: code);
+IResult Message(int code, string msg) => Json(new { message = msg }, code);
+
+// Token check shared by POST and DELETE /playlist. null = go ahead.
+IResult? Refused(HttpRequest req)
+{
+    var auth = req.Headers.Authorization.ToString();
+    var given = auth.StartsWith("Bearer ", StringComparison.Ordinal) ? auth["Bearer ".Length..].Trim() : "";
+    // Cloudflare adds these to every request it forwards (tunnel or proxy), and an
+    // outside caller cannot remove them: their presence means "came from the internet".
+    var viaCloudflare = req.Headers.ContainsKey("cf-connecting-ip") || req.Headers.ContainsKey("cf-ray");
+    if (localPostOnly && viaCloudflare) return Message(403, "updates are only accepted from the local network");
+    if (tokenMd5 == "") return Message(403, "updates disabled (no token configured)");
+    var md5 = given == "" ? "" : Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes(given)));
+    if (md5 == "" || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(md5), Encoding.ASCII.GetBytes(tokenMd5)))
+        return Message(401, "bad token");
+    return null;
+}
+
+app.Use(async (ctx, next) =>
+{
+    ctx.Response.Headers.CacheControl = "no-store";
+    await next();
+});
+
+// ---- pages ---------------------------------------------------------------------
+IResult Page(string file) => Results.File(Path.Combine(www, file), "text/html; charset=utf-8");
+app.MapGet("/", () => Page("index.html"));
+app.MapGet("/listen/{name}", (string name) => Page("player.html"));
+// Sender page for a broadcast station; the token is entered in the page, not here.
+app.MapGet("/broadcast/{name}", (string name) => Page("broadcast.html"));
+
+// ---- public API ------------------------------------------------------------------
+app.MapGet("/stations", async (StationStore store, IAudio audio) =>
+    Json(await store.List(await audio.Status())));
+
+app.MapGet("/nowplaying/{name}", async (string name, StationStore store, IAudio audio) =>
+    await store.Info(name, await audio.Status()) is { } info ? Json(info) : Message(404, "no such station"));
+
+// POST /vote/<name>  {"session": "<random id per browser session>", "track": "<info.track>",
+//                     "vote": "up" | "down"}. One vote per session per song; no token, by design.
+app.MapPost("/vote/{name}", async (string name, HttpRequest req, StationStore store, IAudio audio) =>
+{
+    if (!await store.Exists(name)) return Message(404, "no such station");
+    var body = await new StreamReader(req.Body).ReadToEndAsync();
+    var status = (await audio.Status())?.FirstOrDefault(a => a.Name == name);
+    var r = await store.Vote(name, body, status);
+    return r is null ? Message(404, "no such station") : Json(r.Body, r.Code);
+});
+
+// Recordings this station now always passes over (3+ plays, skipped on most).
+app.MapGet("/autoskipped/{name}", async (string name, StationStore store) =>
+    await store.AutoSkipped(name) is { } l ? Json(l) : Message(404, "no such station"));
+
+// POST /playlist  Authorization: Bearer <token>
+// {"name": "acdc", "color"?: "#8AFB17", "tracks": [...]}; a bare array = station "main".
+// Live (jellytune): "live": true, "start": <index of the song playing now>, "fallback"?: [...].
+// Broadcast: {"name": ..., "broadcast": true}, no tracks; then stream to /live/<name>.
+app.MapPost("/playlist", async (HttpRequest req, StationStore store) =>
+{
+    if (Refused(req) is { } no) return no;
+    PlaylistPost p;
+    try { p = StationStore.ParsePost(await new StreamReader(req.Body).ReadToEndAsync()); }
+    catch (FormatException e) { return Message(400, "bad playlist: " + e.Message); }
+    var r = await store.Upsert(p);
+    return Message(r.Code, r.Message);
+});
+
+// DELETE /playlist/<name>: stops the station and removes its files.
+app.MapDelete("/playlist/{name}", async (string name, HttpRequest req, StationStore store) =>
+{
+    if (Refused(req) is { } no) return no;
+    return await store.Delete(name) ? Message(200, $"{name}: deleted") : Message(404, $"no station {name}");
+});
+
+// ---- engine callbacks (internal port only) -------------------------------------------
+var engine = app.MapGroup("/internal").AddEndpointFilter(async (ctx, next) =>
+    ctx.HttpContext.Connection.LocalPort == internalPort ? await next(ctx) : Results.NotFound());
+
+engine.MapGet("/next/{name}", async (string name, StationStore store) =>
+    await store.Next(name) is { } t ? Json(t) : Results.NoContent());
+
+engine.MapPost("/started/{name}", async (string name, HttpRequest req, StationStore store) =>
+{
+    var s = await req.ReadFromJsonAsync<Started>(Radio.Api.Json.Options);
+    if (s is null) return Results.BadRequest();
+    await store.Started(name, s.Url, s.Listeners);
+    return Results.NoContent();
+});
+
+app.Run();
+
+record Started(string Url, int Listeners);
+
+public partial class Program;
