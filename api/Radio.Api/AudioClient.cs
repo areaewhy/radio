@@ -79,6 +79,8 @@ public sealed class Reconciler(StationStore store, IAudio audio, ILogger<Reconci
             if (r is null || r.Broadcast != w.Broadcast)
             {
                 log.LogInformation("Reconcile: starting {Name}", w.Name);
+                // The engine restarted (or lost the station): resume at the song that was on.
+                await store.Rewind(w.Name);
                 await audio.Ensure(w.Name, w.Broadcast);
             }
         }

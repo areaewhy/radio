@@ -84,7 +84,9 @@ python playlist.py push https://radio.example.com acdc.json --name acdc --color 
 - `--color`: `#RRGGBB`. Optional: a new station gets a random one from a bright palette; a
   replaced station keeps its color unless you pass one.
 - No rebuild or redeploy. Stations, playlists and play positions live in the `radio-data` volume
-  (`/data/stations/<name>.json`), so restarts resume (skipping the few prefetched tracks).
+  (`/data/stations/<name>.json`, `.pos`, `.playing`), so restarts carry on where they were:
+  an `api` restart is not heard; after an `audio` restart the song that was playing starts again
+  from its beginning (the engine's downloaded-ahead tracks are not skipped).
 - A bare JSON array POSTed without a name goes to the station `main`.
 - Broken URLs are skipped. Delete a station: `python playlist.py delete <station-url> --name acdc` (`DELETE /playlist/<name>`, same token; stops it and removes its files).
 

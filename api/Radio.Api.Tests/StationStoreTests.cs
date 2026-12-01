@@ -241,5 +241,62 @@ public sealed class StationStoreTests : IDisposable
         Assert.Equal(["delete old", "delete mic", "ensure rock False", "ensure mic True"], audio.Calls);
     }
 
+    // The engine has asked for a, b, c, d (a playing, three downloaded ahead) and a started.
+    async Task<StationStore> PlayingAWithThreeAhead()
+    {
+        var s = NewStore();
+        await s.Upsert(Post("rock", Tracks("a", "b", "c", "d", "e")));
+        for (int i = 0; i < 4; i++) await s.Next("rock");
+        await s.Started("rock", "https://x/a.mp3", 1);
+        return s;
+    }
+
+    [Fact]
+    public async Task Audio_restart_resumes_at_the_song_that_was_playing()
+    {
+        var s = await PlayingAWithThreeAhead();
+        audio.Statuses = [];   // engine came back empty
+
+        await Reconciler.Once(s, audio, NullLogger.Instance);
+
+        Assert.Equal("a", (await s.Next("rock"))?.Title);
+    }
+
+    [Fact]
+    public async Task Api_restart_alone_keeps_the_read_ahead()
+    {
+        await PlayingAWithThreeAhead();
+        var restarted = NewStore();
+        audio.Statuses = [AudioStatus.Idle("rock", false)];   // engine kept playing, queue intact
+
+        await Reconciler.Once(restarted, audio, NullLogger.Instance);
+
+        Assert.Equal("e", (await restarted.Next("rock"))?.Title);
+    }
+
+    [Fact]
+    public async Task Both_restarting_resumes_at_the_song_that_was_playing()
+    {
+        await PlayingAWithThreeAhead();
+        var restarted = NewStore();
+        audio.Statuses = [];
+
+        await Reconciler.Once(restarted, audio, NullLogger.Instance);
+
+        Assert.Equal("a", (await restarted.Next("rock"))?.Title);
+    }
+
+    [Fact]
+    public async Task A_replaced_playlist_starts_from_the_top_after_an_audio_restart()
+    {
+        var s = await PlayingAWithThreeAhead();
+        await s.Upsert(Post("rock", Tracks("x", "y")));
+        audio.Statuses = [];
+
+        await Reconciler.Once(s, audio, NullLogger.Instance);
+
+        Assert.Equal("x", (await s.Next("rock"))?.Title);
+    }
+
     static string? Prop(object o, string name) => o.GetType().GetProperty(name)?.GetValue(o)?.ToString();
 }

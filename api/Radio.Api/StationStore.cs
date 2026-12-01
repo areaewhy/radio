@@ -26,7 +26,11 @@ public sealed class Station
     public bool Live { get; init; }
     public List<Track> Fallback { get; set; } = [];
     public bool Broadcast { get; init; }
+    /// <summary>Read-ahead cursor: the next track to hand to the engine (saved in .pos).</summary>
     public int Pos { get; set; }
+    /// <summary>Index of the track that last actually started playing, -1 = unknown (saved in
+    /// .playing). The engine downloads a few tracks ahead, so Pos runs ahead of it.</summary>
+    public int Playing { get; set; } = -1;
     public int FPos { get; set; }
     public Dictionary<string, Stat> Stats { get; } = [];
     // Votes on the song now playing; keyed by its URL so a lost "started" event
@@ -82,6 +86,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                     Color = ColorRx().IsMatch(p.Color) ? p.Color : RandomColor(),
                     Tracks = p.Tracks, Fallback = p.Fallback ?? [],
                     Pos = ReadInt(FilePath(p.Name, ".pos")),
+                    Playing = File.Exists(FilePath(p.Name, ".playing")) ? ReadInt(FilePath(p.Name, ".playing")) : -1,
                 };
                 foreach (var st in ReadStats(FilePath(p.Name, ".stats.json"))) s.Stats[st.Url] = st;
                 stations[s.Name] = s;
@@ -125,6 +130,19 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         name = s.Name, color = s.Color, tracks = s.Tracks, live = s.Live,
         fallback = s.Fallback, broadcast = s.Broadcast,
     }, FileJson));
+
+    void SetPlaying(Station s, int i)
+    {
+        s.Playing = i;
+        if (i < 0) DeleteFile(FilePath(s.Name, ".playing"));
+        else WriteFile(FilePath(s.Name, ".playing"), i.ToString());
+    }
+
+    void DeleteFile(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception e) { log.LogWarning("Can't delete {File}: {Message}", Path.GetFileName(path), e.Message); }
+    }
 
     void SetPos(Station s, int p)
     {
@@ -335,6 +353,33 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             s.Ups.Clear();
             s.Counted = listeners > 0;
             if (s.Counted) Bump(s, url, 1, 0, 0);
+            // Remember which track is really on: the handed-out one nearest behind the
+            // read-ahead cursor (a playlist may list the same URL twice).
+            if (!s.Live && !s.Broadcast && s.Tracks.Count > 0)
+            {
+                int n = s.Tracks.Count;
+                for (int k = 1; k <= n; k++)
+                {
+                    int i = ((s.Pos - k) % n + n) % n;
+                    if (s.Tracks[i].Url == url) { SetPlaying(s, i); break; }
+                }
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>The engine (re)created this station, so it lost its song and the tracks it had
+    /// downloaded ahead: carry on from the song that was playing (from its start), instead
+    /// of after the read-ahead.</summary>
+    public async Task Rewind(string name)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.TryGetValue(name, out var s) || s.Live || s.Broadcast
+                || s.Playing < 0 || s.Playing >= s.Tracks.Count) return;
+            log.LogInformation("Station {Name}: resuming at track {Index}", name, s.Playing);
+            SetPos(s, s.Playing);
         }
         finally { gate.Release(); }
     }
@@ -494,6 +539,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         if (!s.Live)
         {
             SetPos(s, 0);   // current song finishes, then the new list from the top
+            SetPlaying(s, -1);
             skip = false;
         }
         else if (p.Tracks.Count == 0)
@@ -519,7 +565,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         try
         {
             if (!stations.Remove(name)) return false;
-            foreach (var ext in new[] { ".json", ".pos", ".stats.json" })
+            foreach (var ext in new[] { ".json", ".pos", ".playing", ".stats.json" })
             {
                 try { File.Delete(FilePath(name, ext)); }
                 catch (Exception e) { log.LogWarning("Can't delete {Name}{Ext}: {Message}", name, ext, e.Message); }
