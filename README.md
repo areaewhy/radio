@@ -21,9 +21,10 @@ Tests: `dotnet test api`.
 | `/` | station list (links, colors, now playing) |
 | `/listen/<name>` | player page for one station, in its color |
 | `/stream/<name>` | 128 kbps MP3 stream |
-| `/nowplaying/<name>` | `{name, color, tracks, listeners, title, artist, album}` |
+| `/nowplaying/<name>` | `{name, color, tracks, listeners, title, artist, album, elapsed, duration, track, previous, upcoming, ...}` |
 | `/stations` | the same for every station, as a list |
 | `POST /playlist` | create or replace a station (`Authorization: Bearer <token>`) |
+| `DELETE /playlist/<name>` | delete a station: stops it and removes its files (same token) |
 | `POST /vote/<name>` | thumbs up/down on the current song (`{"session", "track", "vote"}`; no token) |
 | `/autoskipped/<name>` | recordings the station now always passes over |
 | `/broadcast/<name>` | browser page that sends your audio to a broadcast station |
@@ -48,7 +49,8 @@ Order = play order.
   shrink when the slider is low. Milkdrop is [butterchurn](https://github.com/jberg/butterchurn)
   (WebGL), loaded from unpkg only when picked; a new preset every 30 s, click it for the next.
 - **Stays connected**: while tuned in, the page reconnects by itself when the stream drops
-  (a server update or restart: listeners hear a few seconds of silence, no click needed), when
+  (a `radio` or `audio` container update or restart: listeners hear a few seconds of silence, no
+  click needed; an `api` update is not heard at all), when
   audio stalls for 8 s, or when it falls more than 15 s behind live. Pausing from outside the
   page (media keys, lock screen, headset) counts as Stop, so resuming rejoins live. Other players
   (VLC, ...) reconnect only if they do so themselves.
@@ -62,7 +64,7 @@ Order = play order.
   `skips` (consensus skips) and `ups` in `/data/stations/<name>.stats.json`. A recording played
   **3+ times and skipped on more than half** of them is passed over from then on, and listed under
   "Auto-skipped recordings" on the station page (read-only; to undo, edit or delete the stats
-  file and restart). Re-pushing a playlist keeps the history. If every track is auto-skipped,
+  file and restart the `api` container). Re-pushing a playlist keeps the history. If every track is auto-skipped,
   the station plays them anyway.
 
 ## Stations
@@ -132,10 +134,11 @@ finishes what it already downloaded and plays silence; the first listener starts
 
 ### Token
 
-Changing stations (`POST /playlist`) needs a token. The radio only stores its **MD5**
-(`PLAYLIST_TOKEN_MD5`); the token itself stays with whoever pushes playlists (`playlist.py`,
-jellytune). MD5 is what Liquidsoap has built in; recovering a 256-bit random token from its MD5
-is not practical. No hash configured = `POST /playlist` returns 403.
+Changing stations (`POST /playlist`, `DELETE /playlist/<name>`) needs a token. The radio only
+stores its **MD5** (`PLAYLIST_TOKEN_MD5`): `api` checks it for changes, `audio` for broadcast
+source clients. The token itself stays with whoever pushes playlists (`playlist.py`, jellytune).
+Recovering a 256-bit random token from its MD5 is not practical. No hash configured = changes
+return 403.
 
 The image has no hash built in: every host sets its own.
 
@@ -148,10 +151,9 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))" > ~/.config/radio/
 tr -d '\r\n' < ~/.config/radio/token | md5sum | cut -d' ' -f1
 ```
 
-```yaml
-# 3. In your radio compose
-    environment:
-      PLAYLIST_TOKEN_MD5: "<the md5 from step 2>"
+```sh
+# 3. In .env next to docker-compose.yml (gitignored); the compose passes it to api and audio
+PLAYLIST_TOKEN_MD5=<the md5 from step 2>
 ```
 
 Then `docker compose up -d`. `playlist.py push` reads `~/.config/radio/token` (or `RADIO_TOKEN`);
@@ -163,8 +165,8 @@ To rotate: new token in step 1, new hash in step 3, `docker compose up -d`, and 
 
 ## Security notes
 
-- Port 80 binds to `127.0.0.1` only: reachable from the server itself (and cloudflared), not the
-  LAN or the internet. `BIND=0.0.0.0` in `.env` opens it up if you really need that.
+- The `radio` port binds to `127.0.0.1` only: reachable from the server itself (and cloudflared),
+  not the LAN or the internet. `BIND=0.0.0.0` in `.env` opens it up if you really need that.
 - Track URLs must be `http://` or `https://` (no `file://`, no local paths).
 - `LOCAL_POST_ONLY=true`: `POST /playlist` is refused (403) for any request that came through
   Cloudflare (it carries `CF-Connecting-IP` / `CF-Ray`, which outside callers cannot strip), so only
@@ -187,6 +189,16 @@ export PLAYLIST_TOKEN_MD5=$(tr -d '\r\n' < ~/.config/radio/token | md5sum | cut 
 docker compose up -d --build                       # http://localhost/
 python playlist.py push http://localhost acdc.json --name acdc
 ```
+
+## Host port
+
+The compose publishes the proxy on host port **80** (`"${BIND:-127.0.0.1}:80:8000"`). If your
+tunnel or host cloudflared points somewhere else (e.g. `http://localhost:8688`), change the middle
+number to match, e.g. `"${BIND:-127.0.0.1}:8688:8000"`. A mismatch shows as Cloudflare error 502.
+
+Upgrading from the old single-container compose: replace `docker-compose.yml` in the same folder
+(so the `radio-data` volume is reused; no data changes), keep your host port, then
+`docker compose pull && docker compose up -d --remove-orphans`.
 
 ## Host at home with a Cloudflare Tunnel (recommended)
 
