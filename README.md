@@ -88,6 +88,9 @@ python playlist.py push https://radio.example.com acdc.json --name acdc --color 
   an `api` restart is not heard; after an `audio` restart the song that was playing starts again
   from its beginning (the engine's downloaded-ahead tracks are not skipped).
 - A bare JSON array POSTed without a name goes to the station `main`.
+- Loudness is evened out between songs (playlist and mix stations, not broadcasts): each
+  downloaded track is measured (integrated LUFS) and played at one fixed gain toward -16 LUFS,
+  boost capped at +6 dB, with a -1 dBFS peak limiter (`audio/radio.liq`, `level`).
 - Broken URLs are skipped. Delete a station: `python playlist.py delete <station-url> --name acdc` (`DELETE /playlist/<name>`, same token; stops it and removes its files).
 
 ### Mix stations

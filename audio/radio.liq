@@ -66,6 +66,37 @@ def make_output(name, src, listeners) =
   out
 end
 
+# Even loudness between tracks (playlist and mix stations; broadcasts are left
+# alone): each downloaded track is measured once (integrated LUFS) and played at
+# a fixed gain toward settings.lufs.track_gain_target (-16 LUFS), so nothing
+# pumps within a song. Boost is capped at max_boost dB so a crowd/tuning intro
+# isn't blown up to song level. The limiter only catches peaks that a boosted
+# track pushes over -1 dBFS; auto-level is off so it never changes the volume.
+# Same as enable_lufs_track_gain_metadata() plus the cap.
+max_boost = 6.
+gain_tag = settings.normalize_track_gain_metadata()
+decoder.metadata.add(reentrant=true, "lufs_track_gain", fun (~metadata, fname) -> begin
+  if list.assoc.mem(gain_tag, metadata) then [] else
+    measured = file.lufs(ratio=settings.lufs.decoding_ratio(), fname)
+    if measured == null then [] else
+      gain = settings.lufs.track_gain_target() - null.get(measured)
+      [(gain_tag, "#{if gain > max_boost then max_boost else gain end} dB")]
+    end
+  end
+end)
+def level(s) =
+  s = normalize_track_gain(s)
+  def mkfilter(graph) =
+    raw = track.ffmpeg.raw.encode.audio(%ffmpeg(%audio.raw), source.tracks(s).audio)
+    a = ffmpeg.filter.audio.input(graph, raw)
+    a = ffmpeg.filter.alimiter(graph, limit=0.891, attack=5., release=50.,
+      level=false, a)
+    a = track.ffmpeg.raw.decode.audio(ffmpeg.filter.audio.output(graph, a))
+    source({audio=a, metadata=track.metadata(a), track_marks=track.track_marks(a)})
+  end
+  ffmpeg.filter.create(mkfilter)
+end
+
 def make_station(name) =
   listeners = ref(0)
   now = ref([])
@@ -74,7 +105,7 @@ def make_station(name) =
   # what it already downloaded, then plays silence. Keeps source-site load low.
   queue = request.dynamic(prefetch=prefetch, retry_delay=1.,
     available={listeners() > 0}, {next_from_api(name)})
-  src = mksafe(queue)
+  src = mksafe(level(mksafe(queue)))   # the ffmpeg filter output counts as fallible
   src.on_metadata(synchronous=false, fun (m) -> begin
     cur = now()
     if m["radio_url"] != cur["radio_url"] then
