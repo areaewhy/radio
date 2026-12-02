@@ -41,10 +41,35 @@ public sealed class Station
     public bool Counted { get; set; }
     /// <summary>Set = a mix station: owns no tracks, picks from other stations (see Mix.cs).</summary>
     public MixState? Mix { get; set; }
+
+    // A live client's clock (jellytune), from POST /playlist/name/sync or position/playing on
+    // POST /playlist. In memory only. Synced = false: none sent yet, so none of it applies.
+    public bool Synced { get; set; }
+    /// <summary>Index of the song the client is playing.</summary>
+    public int SyncStart { get; set; }
+    /// <summary>Seconds into that song when the report arrived (at SyncAt).</summary>
+    public double SyncPos { get; set; }
+    public DateTimeOffset SyncAt { get; set; }
+    public bool SyncPlaying { get; set; } = true;
+    public DateTimeOffset PausedAt { get; set; }
+    /// <summary>The last client song handed out cued (CueUrl, from Cue seconds): the engine's
+    /// elapsed for it counts from there.</summary>
+    public string CueUrl { get; set; } = "";
+    public double Cue { get; set; }
+    /// <summary>The client went quiet and the engine was already sent to the fallback.</summary>
+    public bool QuietFlushed { get; set; }
 }
 
-public sealed partial class StationStore(string dir, IAudio audio, ILogger<StationStore> log)
+public sealed partial class StationStore(string dir, IAudio audio, ILogger<StationStore> log, TimeProvider? clock = null)
 {
+    readonly TimeProvider time = clock ?? TimeProvider.System;
+    /// <summary>A live client paused this long, or silent (no report) this long: play the fallback.</summary>
+    public static readonly TimeSpan QuietAfter = TimeSpan.FromSeconds(30);
+    /// <summary>Engine this far from the client's position: jump back to it.</summary>
+    public const double Drift = 10;
+    /// <summary>Client song less than this far in: start it from the top (no cue).</summary>
+    const double MinCue = 2;
+
     static readonly string[] Palette = ["#8AFB17", "#FF5E5B", "#00CECB", "#FFD23F", "#C77DFF",
         "#FF8C42", "#3DDC97", "#4EA8DE", "#F15BB5", "#FEE440", "#00F5D4", "#FF70A6"];
     static readonly JsonSerializerOptions FileJson = new(Json.Options)
@@ -188,7 +213,9 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                 Has(r, "start") ? (r.GetProperty("start").TryGetInt32(out var i) ? i : throw new FormatException("start must be an integer")) : 0,
                 Has(r, "fallback") ? ParseTracks(r.GetProperty("fallback"), "fallback") : null,
                 Bool(r, "broadcast"),
-                ParseMix(r));
+                ParseMix(r),
+                Has(r, "position") ? Seconds(r.GetProperty("position")) : null,
+                Has(r, "playing") ? Bool(r, "playing") : null);
             if (post.Mix is not null && (Has(r, "tracks") || Has(r, "fallback") || Has(r, "start") || post.Live || post.Broadcast))
                 throw new FormatException("a mix station can't have tracks, live, broadcast, start or fallback");
             return post;
@@ -227,6 +254,28 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         static int? Year(JsonElement e) => e.ValueKind == JsonValueKind.Null ? null
             : e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var v) ? v
             : throw new FormatException("mix.years must be integers or null");
+    }
+
+    static double Seconds(JsonElement e) =>
+        e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out var v) && v >= 0 && double.IsFinite(v) ? v
+        : throw new FormatException("position must be a number of seconds, 0 or more");
+
+    /// <summary>{"start": i, "position": seconds, "playing": bool, "url"?: start song's url}.</summary>
+    public static SyncPost ParseSync(string body)
+    {
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(body); }
+        catch (JsonException e) { throw new FormatException("not JSON: " + e.Message); }
+        using (doc)
+        {
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object) throw new FormatException("expected an object");
+            if (!Has(r, "start") || !r.GetProperty("start").TryGetInt32(out var start))
+                throw new FormatException("start must be an integer");
+            if (!Has(r, "position")) throw new FormatException("position is required");
+            if (!Has(r, "playing")) throw new FormatException("playing is required");
+            return new(start, Seconds(r.GetProperty("position")), Bool(r, "playing"), Str(r, "url"));
+        }
     }
 
     static bool Has(JsonElement o, string p) =>
@@ -361,38 +410,67 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     /// <summary>Next track for the engine. Position counts tracks handed out, so the engine's
     /// few downloaded-ahead tracks are skipped after it restarts. A live station plays its
     /// queue once, then loops its fallback.</summary>
-    public async Task<Track?> Next(string name)
+    public async Task<NextTrack?> Next(string name)
     {
         await gate.WaitAsync();
         try
         {
             if (!stations.TryGetValue(name, out var s) || s.Broadcast) return null;
-            if (s.Mix is not null) return PickMix(s);
+            if (s.Mix is not null) return PickMix(s) is { } mt ? NextTrack.Of(mt) : null;
             int n = s.Tracks.Count;
-            if (s.Live && s.Pos >= n)
+            if (s.Live && s.Synced && Quiet(s) is { } paused)
             {
-                int m = s.Fallback.Count;
-                if (m == 0) return null;
-                var f = s.Fallback[s.FPos % m];
-                s.FPos++;
-                return f;
+                if (paused) return null;   // just paused: silence, until it plays again or turns quiet
+                return NextFallback(s);
             }
+            if (s.Live && s.Pos >= n) return NextFallback(s);
             if (n == 0) return null;
             if (s.Live)
             {
-                var t = s.Tracks[s.Pos % n];
+                int i = s.Pos;
+                var t = s.Tracks[i % n];
                 SetPos(s, s.Pos + 1);
-                return t;
+                // The client's song now: join it where the client is.
+                if (s.Synced && i == s.SyncStart)
+                {
+                    var at = Expected(s);
+                    s.Cue = at >= MinCue ? Math.Round(at, 1) : 0;
+                    s.CueUrl = t.Url;
+                    return NextTrack.Of(t, s.Cue > 0 ? s.Cue.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : null);
+                }
+                return NextTrack.Of(t);
             }
             // Pass over recordings voted off often enough (all of them: play anyway).
             for (int tries = 1; ; tries++)
             {
                 var t = s.Tracks[s.Pos % n];
                 SetPos(s, (s.Pos + 1) % n);
-                if (tries >= n || !(s.Stats.GetValueOrDefault(t.Url)?.AutoSkip ?? false)) return t;
+                if (tries >= n || !(s.Stats.GetValueOrDefault(t.Url)?.AutoSkip ?? false)) return NextTrack.Of(t);
             }
         }
         finally { gate.Release(); }
+    }
+
+    static NextTrack? NextFallback(Station s)
+    {
+        int m = s.Fallback.Count;
+        if (m == 0) return null;
+        var f = s.Fallback[s.FPos % m];
+        s.FPos++;
+        return NextTrack.Of(f);
+    }
+
+    /// <summary>Seconds into the client's song now (its last report, plus the time since if playing).</summary>
+    double Expected(Station s) =>
+        s.SyncPos + (s.SyncPlaying ? (time.GetUtcNow() - s.SyncAt).TotalSeconds : 0);
+
+    /// <summary>null = the client is playing and reporting. true = paused under Quiet (silence).
+    /// false = paused for Quiet or more, or no report for Quiet (fallback).</summary>
+    bool? Quiet(Station s)
+    {
+        var now = time.GetUtcNow();
+        if (!s.SyncPlaying) return now - s.PausedAt < QuietAfter;
+        return now - s.SyncAt >= QuietAfter ? false : null;
     }
 
     // ---- mix stations ------------------------------------------------------------
@@ -623,6 +701,8 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             };
             // A new live station starts at the song jellytune is playing now.
             SetPos(s, s.Live && !s.Broadcast && p.Start >= 0 && p.Start < p.Tracks.Count ? p.Start : 0);
+            if (s.Live && !s.Broadcast && s.Tracks.Count > 0 && p.Position is { } pos)
+                Follow(s, s.Pos, pos, p.Playing ?? true, AudioStatus.Idle(s.Name, false));
             stations[s.Name] = s;
             Save(s);
             await audio.Ensure(s.Name, s.Broadcast);
@@ -652,18 +732,107 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         }
         else if (p.Tracks.Count == 0)
         {
+            s.Synced = false;   // nothing to follow
             SetPos(s, 0);   // nothing live (or streaming switched off): fallback, now
             skip = true;
         }
         else
         {
             var start = p.Start < 0 || p.Start >= p.Tracks.Count ? 0 : p.Start;
-            var playing = a.Playing && a.Now.Url == p.Tracks[start].Url;
-            // Same song still on: carry on with the new queue; else jump to it now.
-            SetPos(s, playing ? start + 1 : start);
-            skip = !playing;
+            if (p.Position is { } pos)
+            {
+                // In step: carry on with the new queue after this song; else jump (cued) or pause.
+                var act = Follow(s, start, pos, p.Playing ?? true, a);
+                SetPos(s, act == Act.InStep ? start + 1 : start);
+                skip = act != Act.InStep;
+            }
+            else
+            {
+                s.Synced = false;   // a client that sends no position: no clock to follow
+                var playing = a.Playing && a.Now.Url == p.Tracks[start].Url;
+                // Same song still on: carry on with the new queue; else jump to it now.
+                SetPos(s, playing ? start + 1 : start);
+                skip = !playing;
+            }
         }
         await audio.Flush(s.Name, skip);   // drop downloaded-ahead tracks
+    }
+
+    // ---- live clock (jellytune) ----------------------------------------------------
+
+    enum Act { InStep, Wait, Idle, Jump, Paused }
+
+    /// <summary>Takes the client's report (song index, seconds in, playing) and says what the
+    /// engine must do. Sets Pos for Idle / Jump / Paused (the caller flushes for Jump / Paused).</summary>
+    Act Follow(Station s, int start, double pos, bool playing, AudioStatus a)
+    {
+        var now = time.GetUtcNow();
+        bool wasPlaying = !s.Synced || s.SyncPlaying;
+        bool wasQuiet = s.Synced && Quiet(s) is not null;   // engine on silence or fallback
+        s.Synced = true;
+        s.SyncStart = start;
+        s.SyncPos = pos;
+        s.SyncAt = now;
+        s.QuietFlushed = false;
+        if (!playing)
+        {
+            if (wasPlaying) s.PausedAt = now;
+            s.SyncPlaying = false;
+            SetPos(s, start);   // resume picks this song up again
+            return Act.Paused;
+        }
+        s.SyncPlaying = true;
+        if (!a.Playing)
+        {
+            // Nobody listening and nothing on: just be ready to hand out the client's song.
+            if (a.Listeners == 0) { SetPos(s, start); return Act.Idle; }
+            // Listeners but nothing on yet: between songs or loading a jump. Leave it.
+            if (!wasQuiet) return Act.Wait;
+        }
+        bool onSong = a.Playing && a.Now.Url == s.Tracks[start].Url;
+        if (!wasQuiet && onSong && Math.Abs(EngineAt(s, a) - pos) <= Drift) return Act.InStep;
+        SetPos(s, start);   // Next cues it at the client's position
+        return Act.Jump;
+    }
+
+    /// <summary>Seconds into the song the engine is playing (its elapsed counts from the cue).</summary>
+    static double EngineAt(Station s, AudioStatus a) => a.Elapsed + (a.Now.Url == s.CueUrl ? s.Cue : 0);
+
+    /// <summary>POST /playlist/name/sync: the live client's position, ~every 10 s and on pause /
+    /// resume. In memory only; 409 = the station's queue isn't the client's (send it again).</summary>
+    public async Task<Change?> Sync(string name, SyncPost p)
+    {
+        var all = await audio.Status();
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.TryGetValue(name, out var s)) return null;
+            if (!s.Live || s.Broadcast) return new(400, $"{name} is not a live station");
+            if (p.Start < 0 || p.Start >= s.Tracks.Count || (p.Url is not null && p.Url != s.Tracks[p.Start].Url))
+                return new(409, $"{name}: queue differs from the client's; send the playlist");
+            var act = Follow(s, p.Start, p.Position, p.Playing, StatusFor(s, all));
+            if (act is Act.Jump or Act.Paused) await audio.Flush(s.Name, true);
+            return new(200, $"{name}: {act.ToString().ToLowerInvariant()}");
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Reconcile tick: a live client that stopped reporting (tab closed, phone off) gets
+    /// the fallback now, not after the downloaded-ahead songs.</summary>
+    public async Task CheckQuiet()
+    {
+        await gate.WaitAsync();
+        try
+        {
+            foreach (var s in stations.Values)
+            {
+                if (!s.Live || !s.Synced || !s.SyncPlaying || s.QuietFlushed || Quiet(s) != false) continue;
+                s.QuietFlushed = true;
+                log.LogInformation("Station {Name}: client quiet, playing the fallback", s.Name);
+                await audio.Flush(s.Name, true);
+            }
+        }
+        finally { gate.Release(); }
     }
 
     /// <summary>POST /playlist/name/append: a bare array or {"tracks": [...]}; same track format

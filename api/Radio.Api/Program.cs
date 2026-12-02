@@ -123,6 +123,18 @@ app.MapPost("/playlist/{name}/shuffle", async (string name, HttpRequest req, Sta
     return await store.Shuffle(name) is { } r ? Message(r.Code, r.Message) : Message(404, $"no station {name}");
 });
 
+// POST /playlist/<name>/sync  {"start": i, "position": seconds, "playing": bool, "url"?}: a live
+// station's client (jellytune) says where it is, ~every 10 s. The station joins, follows and
+// pauses with it; 409 = its queue differs, send the playlist.
+app.MapPost("/playlist/{name}/sync", async (string name, HttpRequest req, StationStore store) =>
+{
+    if (Refused(req) is { } no) return no;
+    SyncPost p;
+    try { p = StationStore.ParseSync(await new StreamReader(req.Body).ReadToEndAsync()); }
+    catch (FormatException e) { return Message(400, "bad sync: " + e.Message); }
+    return await store.Sync(name, p) is { } r ? Message(r.Code, r.Message) : Message(404, $"no station {name}");
+});
+
 // DELETE /playlist/<name>: stops the station and removes its files.
 app.MapDelete("/playlist/{name}", async (string name, HttpRequest req, StationStore store) =>
 {

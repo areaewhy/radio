@@ -22,10 +22,16 @@ settings.http.mime.extnames := list.append(
 
 stations = ref([])
 
-def track_request(t) =
-  meta = [("title", t.title ?? ""), ("artist", t.artist ?? ""), ("album", t.album ?? "")]
+def track_request(t, gen) =
+  # cue_in (live stations): seconds to start into the track, so a listener joins the
+  # client's song where the client is. request.create applies liq_cue_in.
+  meta = [("title", t.title ?? ""), ("artist", t.artist ?? ""), ("album", t.album ?? ""),
+          ("liq_cue_in", t.cue_in ?? "")]
   meta = list.filter(fun (kv) -> snd(kv) != "", meta)
   meta = list.add(("radio_url", t.url), meta)   # identifies the playing track
+  # Flush number when fetched: a request still downloading at a flush is queued after
+  # it, so make_station skips any track from an earlier flush when it starts.
+  meta = list.add(("radio_gen", gen), meta)
   ann = string.concat(separator=",",
     list.map(fun (kv) -> "#{fst(kv)}=\"#{string.escape(snd(kv))}\"", meta))
   request.create("annotate:#{ann}:#{t.url}")
@@ -33,12 +39,12 @@ end
 
 # The API decides what plays next. 204 / error = nothing now (retried shortly);
 # what is already queued keeps playing, so an API restart is not heard.
-def next_from_api(name) =
+def next_from_api(name, gen) =
   try
     r = http.get(timeout=5., "#{api}/internal/next/#{name}")
     if r.status_code == 200 then
-      let json.parse (t : {url: string, title: string?, artist: string?, album: string?}) = r
-      track_request(t)
+      let json.parse (t : {url: string, title: string?, artist: string?, album: string?, cue_in: string?}) = r
+      track_request(t, "#{gen()}")
     else null end
   catch err do
     log.important("Station #{name}: next track unavailable (#{err.message})")
@@ -101,18 +107,25 @@ def make_station(name) =
   listeners = ref(0)
   now = ref([])
   prev = ref([])
+  gen = ref(0)   # bumped by every flush
   # Only fetch new tracks while someone is listening: an idle station finishes
   # what it already downloaded, then plays silence. Keeps source-site load low.
   queue = request.dynamic(prefetch=prefetch, retry_delay=1.,
-    available={listeners() > 0}, {next_from_api(name)})
+    available={listeners() > 0}, {next_from_api(name, gen)})
   src = mksafe(level(mksafe(queue)))   # the ffmpeg filter output counts as fallible
   src.on_metadata(synchronous=false, fun (m) -> begin
-    cur = now()
-    if m["radio_url"] != cur["radio_url"] then
-      prev := cur
-      report_started(name, m["radio_url"], listeners())
+    if m["radio_gen"] != "#{gen()}" then
+      # Fetched before the last flush (it was still downloading): not wanted any more.
+      log.important("Station #{name}: skipping a track fetched before the last flush")
+      queue.skip()
+    else
+      cur = now()
+      if m["radio_url"] != cur["radio_url"] then
+        prev := cur
+        report_started(name, m["radio_url"], listeners())
+      end
+      now := m
     end
-    now := m
   end)
   out = make_output(name, src, listeners)
   def peek() =
@@ -123,6 +136,7 @@ def make_station(name) =
     else [] end
   end
   def flush(skip) =
+    gen := gen() + 1      # tracks still downloading now are dropped when they start
     queue.set_queue([])   # drop prefetched tracks
     if skip then queue.skip() end
   end

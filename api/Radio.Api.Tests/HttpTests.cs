@@ -82,6 +82,26 @@ public sealed class HttpTests : IDisposable
     }
 
     [Fact]
+    public async Task Sync_needs_the_token_and_the_engine_gets_the_cue()
+    {
+        var c = Client(internalPort: 0);   // one app: sync state is in memory
+        await c.SendAsync(PostPlaylist("""{"name":"live1","live":true,"start":0,"tracks":[{"url":"https://x/a.mp3","title":"A"}]}"""));
+        HttpRequestMessage Sync(string? token = Token)
+        {
+            var r = new HttpRequestMessage(HttpMethod.Post, "/playlist/live1/sync")
+            { Content = new StringContent("""{"start":0,"position":42,"playing":true}""", Encoding.UTF8, "application/json") };
+            if (token is not null) r.Headers.Authorization = new("Bearer", token);
+            return r;
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.SendAsync(Sync(token: null))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await c.SendAsync(Sync())).StatusCode);
+
+        var next = await c.GetFromJsonAsync<JsonElement>("/internal/next/live1");
+        Assert.StartsWith("42.", next.GetProperty("cue_in").GetString());
+    }
+
+    [Fact]
     public async Task Local_post_only_refuses_requests_through_cloudflare()
     {
         var c = Client(localPostOnly: "true");

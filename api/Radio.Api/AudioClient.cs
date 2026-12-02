@@ -114,5 +114,6 @@ public sealed class Reconciler(StationStore store, IAudio audio, ILogger<Reconci
                 await audio.Ensure(w.Name, w.Broadcast);
             }
         }
+        await store.CheckQuiet();
     }
 }

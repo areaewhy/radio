@@ -136,6 +136,17 @@ Optional `fallback: [...]` loops when the queue runs out; an empty `tracks` swit
 once (jellytune's "Radio: off"). Omit `fallback` to keep the last one sent.
 [jellytune](https://github.com/areaewhy/jellytune) uses this to mirror each user's queue.
 
+**Following the client's clock** (optional): `"position": <seconds into the start song>,
+"playing": <bool>` on the POST, then `POST /playlist/<name>/sync {"start", "position", "playing",
+"url"?}` (same token, in memory only) about every 10 s and on pause / resume / seek. Then:
+- tuning in joins the song where the client is (the engine starts the track at that point),
+- the engine on another song, or more than 10 s off, jumps back to the client,
+- pause = silence at once, the fallback after 30 s; resume jumps back,
+- no report for 30 s (tab closed, phone off) = the fallback now,
+- `sync` answers 409 when `start`/`url` doesn't match the station's queue: send the playlist again.
+
+A station that never got a `position` behaves as before.
+
 ### Broadcast stations (send audio from your computer)
 
 `{"name": "radio-live", "broadcast": true}` (no tracks) makes a **broadcast** station: hidden
