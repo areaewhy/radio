@@ -59,6 +59,29 @@ public sealed class HttpTests : IDisposable
     }
 
     [Fact]
+    public async Task Append_and_shuffle_need_the_token()
+    {
+        var c = Client();
+        await c.SendAsync(PostPlaylist(Rock));
+        HttpRequestMessage Req(string path, string body, string? token = Token)
+        {
+            var r = new HttpRequestMessage(HttpMethod.Post, path) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            if (token is not null) r.Headers.Authorization = new("Bearer", token);
+            return r;
+        }
+        const string More = """[{"url":"https://x/b.mp3","title":"B"}]""";
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.SendAsync(Req("/playlist/rock/append", More, token: null))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.SendAsync(Req("/playlist/rock/shuffle", "", token: "wrong"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await c.SendAsync(Req("/playlist/rock/append", More))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await c.SendAsync(Req("/playlist/rock/append", $$"""{"tracks":{{More}}}"""))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.SendAsync(Req("/playlist/rock/append", "nope"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.SendAsync(Req("/playlist/jazz/append", More))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await c.SendAsync(Req("/playlist/rock/shuffle", ""))).StatusCode);
+        Assert.Equal(3, (await c.GetFromJsonAsync<JsonElement>("/nowplaying/rock")).GetProperty("tracks").GetInt32());
+    }
+
+    [Fact]
     public async Task Local_post_only_refuses_requests_through_cloudflare()
     {
         var c = Client(localPostOnly: "true");

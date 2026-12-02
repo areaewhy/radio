@@ -106,6 +106,23 @@ app.MapPost("/playlist", async (HttpRequest req, StationStore store) =>
     return Message(r.Code, r.Message);
 });
 
+// POST /playlist/<name>/append  [...tracks] or {"tracks": [...]}: adds to the end, nothing restarts.
+app.MapPost("/playlist/{name}/append", async (string name, HttpRequest req, StationStore store) =>
+{
+    if (Refused(req) is { } no) return no;
+    List<Track> tracks;
+    try { tracks = StationStore.ParseAppend(await new StreamReader(req.Body).ReadToEndAsync()); }
+    catch (FormatException e) { return Message(400, "bad tracks: " + e.Message); }
+    return await store.Append(name, tracks) is { } r ? Message(r.Code, r.Message) : Message(404, $"no station {name}");
+});
+
+// POST /playlist/<name>/shuffle (no body): new order from the top after the current song.
+app.MapPost("/playlist/{name}/shuffle", async (string name, HttpRequest req, StationStore store) =>
+{
+    if (Refused(req) is { } no) return no;
+    return await store.Shuffle(name) is { } r ? Message(r.Code, r.Message) : Message(404, $"no station {name}");
+});
+
 // DELETE /playlist/<name>: stops the station and removes its files.
 app.MapDelete("/playlist/{name}", async (string name, HttpRequest req, StationStore store) =>
 {

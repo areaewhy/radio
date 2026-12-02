@@ -24,6 +24,8 @@ Tests: `dotnet test api`.
 | `/nowplaying/<name>` | `{name, color, tracks, listeners, title, artist, album, elapsed, duration, track, previous, upcoming, ...}` |
 | `/stations` | the same for every station, as a list |
 | `POST /playlist` | create or replace a station (`Authorization: Bearer <token>`) |
+| `POST /playlist/<name>/append` | add tracks to the end (`[...]` or `{"tracks": [...]}`; same token). Nothing restarts |
+| `POST /playlist/<name>/shuffle` | shuffle a station (no body; same token): the new order starts after the current song |
 | `DELETE /playlist/<name>` | delete a station: stops it and removes its files (same token) |
 | `POST /vote/<name>` | thumbs up/down on the current song (`{"session", "track", "vote"}`; no token) |
 | `/autoskipped/<name>` | recordings the station now always passes over |

@@ -666,6 +666,68 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         await audio.Flush(s.Name, skip);   // drop downloaded-ahead tracks
     }
 
+    /// <summary>POST /playlist/name/append: a bare array or {"tracks": [...]}; same track format
+    /// as POST /playlist.</summary>
+    public static List<Track> ParseAppend(string body)
+    {
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(body); }
+        catch (JsonException e) { throw new FormatException("not JSON: " + e.Message); }
+        using (doc)
+        {
+            var r = doc.RootElement;
+            if (r.ValueKind == JsonValueKind.Object && Has(r, "tracks")) r = r.GetProperty("tracks");
+            return ParseTracks(r, "tracks");
+        }
+    }
+
+    // Only plain playlists: jellytune owns a live station's order, a mix owns no tracks.
+    static string? NotAPlaylist(Station s) =>
+        s.Broadcast ? "a broadcast" : s.Live ? "a live" : s.Mix is not null ? "a mix" : null;
+
+    /// <summary>Adds tracks to the end. The read-ahead stays valid, so nothing is flushed; a
+    /// station that just wrapped to the top plays the new tracks next.</summary>
+    public async Task<Change?> Append(string name, List<Track> tracks)
+    {
+        if (tracks.Count == 0) return new(400, "bad tracks: none given");
+        var bad = tracks.Where(t => !UrlRx().IsMatch(t.Url)).ToList();
+        if (bad.Count > 0) return new(400, $"bad tracks: {bad.Count} url(s) not http(s), e.g. \"{bad[0].Url}\"");
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.TryGetValue(name, out var s)) return null;
+            if (NotAPlaylist(s) is { } kind) return new(400, $"{name} is {kind} station");
+            int n = s.Tracks.Count;
+            s.Tracks = [.. s.Tracks, .. tracks];
+            if (s.Pos == 0 && s.Playing >= 0) SetPos(s, n);
+            Save(s);
+            return new(200, $"{name}: appended {tracks.Count}, {s.Tracks.Count} tracks");
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Shuffles the playlist; like a replace, the new order starts from the top after
+    /// the current song (which is moved off the top so it doesn't play twice in a row).</summary>
+    public async Task<Change?> Shuffle(string name)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.TryGetValue(name, out var s)) return null;
+            if (NotAPlaylist(s) is { } kind) return new(400, $"{name} is {kind} station");
+            var t = s.Tracks.ToArray();
+            Random.Shared.Shuffle(t);
+            if (t.Length > 1 && t[0].Url == s.VoteUrl) (t[0], t[^1]) = (t[^1], t[0]);
+            s.Tracks = [.. t];
+            SetPos(s, 0);
+            SetPlaying(s, -1);
+            Save(s);
+            await audio.Flush(s.Name, false);   // drop downloaded-ahead tracks of the old order
+            return new(200, $"{name}: shuffled {s.Tracks.Count} tracks; starts after the current song");
+        }
+        finally { gate.Release(); }
+    }
+
     /// <summary>DELETE /playlist/name: stops the station and removes its files.</summary>
     public async Task<bool> Delete(string name)
     {

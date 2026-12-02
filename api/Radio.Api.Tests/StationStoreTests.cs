@@ -106,6 +106,70 @@ public sealed class StationStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Append_adds_to_the_end_without_flushing()
+    {
+        var s = NewStore();
+        await s.Upsert(Post("rock", Tracks("a", "b", "c")));
+        await s.Next("rock");
+        audio.Calls.Clear();
+
+        var r = await s.Append("rock", Tracks("d"));
+
+        Assert.Equal(200, r!.Code);
+        Assert.Empty(audio.Calls);
+        Assert.Equal(["b", "c", "d", "a"], [(await s.Next("rock"))!.Title!, (await s.Next("rock"))!.Title!,
+            (await s.Next("rock"))!.Title!, (await NewStore().Next("rock"))!.Title!]);   // persisted
+    }
+
+    [Fact]
+    public async Task Append_after_a_wrap_plays_the_new_tracks_next()
+    {
+        var s = NewStore();
+        await s.Upsert(Post("rock", Tracks("a", "b")));
+        await s.Next("rock");
+        await s.Next("rock");
+        await s.Started("rock", "https://x/b.mp3", 1);
+
+        await s.Append("rock", Tracks("c"));
+
+        Assert.Equal("c", (await s.Next("rock"))?.Title);
+    }
+
+    [Fact]
+    public async Task Append_and_shuffle_refuse_non_playlists_and_unknown_names()
+    {
+        var s = NewStore();
+        await s.Upsert(Post("live1", Tracks("a"), live: true));
+        await s.Upsert(new PlaylistPost("mix1", "", [], false, 0, null, false, new MixSpec(null, null, null, null, null, null)));
+
+        Assert.Equal(400, (await s.Append("live1", Tracks("b")))!.Code);
+        Assert.Equal(400, (await s.Shuffle("mix1"))!.Code);
+        Assert.Null(await s.Append("nope", Tracks("b")));
+        Assert.Null(await s.Shuffle("nope"));
+        Assert.Equal(400, (await s.Append("live1", [new Track("file:///etc/passwd")]))!.Code);
+    }
+
+    [Fact]
+    public async Task Shuffle_restarts_from_the_top_after_the_current_song_and_keeps_every_track()
+    {
+        var s = NewStore();
+        var names = Enumerable.Range(0, 20).Select(i => $"t{i}").ToArray();
+        await s.Upsert(Post("rock", Tracks(names)));
+        await s.Next("rock");
+        await s.Started("rock", "https://x/t0.mp3", 1);
+        audio.Calls.Clear();
+
+        var r = await s.Shuffle("rock");
+
+        Assert.Equal(200, r!.Code);
+        Assert.Equal(["flush rock False"], audio.Calls);
+        var got = new List<string>();
+        for (int i = 0; i < 20; i++) got.Add((await s.Next("rock"))!.Title!);
+        Assert.NotEqual("t0", got[0]);   // the song playing doesn't come straight back
+        Assert.Equal(names.Order(), got.Order());
+    }
+
+    [Fact]
     public async Task Replacing_a_playlist_restarts_from_the_top_after_the_current_song()
     {
         var s = NewStore();
