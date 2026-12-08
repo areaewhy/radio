@@ -66,9 +66,15 @@ def make_output(name, src, listeners) =
   out = output.harbor(
     %ffmpeg(format="mp3", %audio(codec="libmp3lame", b="#{bitrate}k")),
     port=port, mount="stream/#{name}", format="audio/mpeg", src)
-  out.on_connect(synchronous=false, fun (_) -> listeners := listeners() + 1)
-  out.on_disconnect(synchronous=false,
-    fun (_) -> listeners := if listeners() > 0 then listeners() - 1 else 0 end)
+  # Logged to find which disconnects go unreported (grep "listener").
+  out.on_connect(synchronous=false, fun (_) -> begin
+    listeners := listeners() + 1
+    log.important("Station #{name}: listener connected (#{listeners()})")
+  end)
+  out.on_disconnect(synchronous=false, fun (_) -> begin
+    listeners := if listeners() > 0 then listeners() - 1 else 0 end
+    log.important("Station #{name}: listener disconnected (#{listeners()})")
+  end)
   out
 end
 
