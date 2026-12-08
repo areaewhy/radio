@@ -2,7 +2,10 @@ using System.Text.Json;
 
 namespace Radio.Api;
 
-public sealed record Track(string Url, string? Title = null, string? Artist = null, string? Album = null);
+/// <summary>Tags: optional labels set when the playlist is built (tools/tag.cs), e.g.
+/// "song:firth-of-fifth", "album:foxtrot"; mix stations can filter on them.</summary>
+public sealed record Track(string Url, string? Title = null, string? Artist = null, string? Album = null,
+    List<string>? Tags = null);
 
 /// <summary>Per-recording vote history. plays = times it started with someone listening;
 /// skips = consensus skips. Same file format as the Liquidsoap version.</summary>

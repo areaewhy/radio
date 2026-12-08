@@ -6,3 +6,4 @@ andymp3.py
 !api/**/*.json
 bin/
 obj/
+!tags/*.json

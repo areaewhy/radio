@@ -1,0 +1,25 @@
+{
+  "note": "Camel studio albums through 1978. songs: canonical title -> extra .NET regexes for bootleg spellings (case-insensitive, matched at the start of the title).",
+  "albums": [
+    { "album": "Camel", "year": 1973, "songs": {
+      "Slow Yourself Down": [], "Mystic Queen": [], "Six Ate": [], "Separation": [], "Never Let Go": [],
+      "Curiosity": [], "Arubaluba": ["Ar[uo]+ba?l[uo]+ba"] } },
+    { "album": "Mirage", "year": 1974, "songs": {
+      "Freefall": [], "Supertwister": [], "Nimrodel": [], "The Procession": [], "The White Rider": [],
+      "Earthrise": [], "Lady Fantasy": ["Lad\\w*\\s+Fantasy"], "Encounter": [], "Smiles for You": [] } },
+    { "album": "The Snow Goose", "year": 1975, "songs": {
+      "The Great Marsh": ["Great\\s+Mar(?:sh|ch)"], "Rhayader": ["Rh?aya?der"], "Rhayader Goes to Town": ["Rh?aya?der\\s+Goes\\s+to\\s+Town"],
+      "Sanctuary": ["Sanc?tuary"], "Fritha": [], "The Snow Goose": [], "Friendship": [], "Migration": [],
+      "Rhayader Alone": [], "Flight of the Snow Goose": [], "Preparation": [], "Dunkirk": [], "Epitaph": [],
+      "Fritha Alone": [], "La Princesse Perdue": ["La\\s+Pr\\w+\\s+P[eu]r\\w*"] } },
+    { "album": "Moonmadness", "year": 1976, "songs": {
+      "Aristillus": [], "Song Within a Song": ["Song\\s+With\\w*['’]?\\s*a?\\s*Song"], "Chord Change": ["Chord\\s+Chang\\w*"],
+      "Spirit of the Water": [], "Another Night": ["Another\\s+Ni(?:ght|te)"], "Air Born": [], "Lunar Sea": [] } },
+    { "album": "Rain Dances", "year": 1977, "songs": {
+      "First Light": [], "Metrognome": [], "Tell Me": [], "Highways of the Sun": [], "Unevensong": ["Une?ven\\s?song"],
+      "One of These Days I'll Get an Early Night": [], "Elke": [], "Skylines": [], "Rain Dances": [] } },
+    { "album": "Breathless", "year": 1978, "songs": {
+      "Breathless": [], "Echoes": [], "Wing and a Prayer": [], "Down on the Farm": [], "Starlight Ride": [],
+      "Summer Lightning": [], "You Make Me Smile": [], "The Sleeper": [], "Rainbow's End": [] } }
+  ]
+}

@@ -152,16 +152,21 @@ function StationList() {
   // Most listeners first; the full list below stays alphabetical.
   const busy = (stations || []).filter(s => s.listeners > 0)
     .sort((a, b) => b.listeners - a.listeners || a.name.localeCompare(b.name));
+  const mixes = (stations || []).filter(s => s.mix), plain = (stations || []).filter(s => !s.mix);
   return html`<main class="list">
     <h1>Radio</h1>
     ${busy.length > 0 && html`<section id="live">
       <h2><span class="pulse"></span>Listening now</h2>
       <ul>${busy.map(s => html`<${Card} key=${s.name} s=${s} busy />`)}</ul>
     </section>`}
+    ${mixes.length > 0 && html`<section id="mixes">
+      <h2>Mix stations</h2>
+      <ul>${mixes.map(s => html`<${Card} key=${s.name} s=${s} />`)}</ul>
+    </section>`}
     <section id="all">
       <h2>All stations</h2>
       <ul>${stations === null ? html`<li class="empty">Loading…</li>`
-        : stations.length ? stations.map(s => html`<${Card} key=${s.name} s=${s} />`)
+        : plain.length ? plain.map(s => html`<${Card} key=${s.name} s=${s} />`)
         : html`<li class="empty">No stations yet.</li>`}</ul>
     </section>
   </main>`;

@@ -79,11 +79,27 @@ public sealed class MixTests : IDisposable
     [InlineData("""{"name":"m","mix":{"stations":"yes"}}""")]
     [InlineData("""{"name":"m","mix":{"stations":[1]}}""")]
     [InlineData("""{"name":"m","mix":{"artist":5}}""")]
+    [InlineData("""{"name":"m","mix":{"tags":"album:foxtrot"}}""")]
+    [InlineData("""{"name":"m","mix":{"tags":[1]}}""")]
+    [InlineData("""{"name":"m","mix":{"tags":[" "]}}""")]
+    [InlineData("""{"name":"m","tracks":[{"url":"https://x/a.mp3","tags":"x"}]}""")]
+    [InlineData("""{"name":"m","tracks":[{"url":"https://x/a.mp3","tags":[""]}]}""")]
     [InlineData("""{"name":"m","mix":[]}""")]
     public void ParsePost_rejects_bad_mix(string body)
     {
         var e = Assert.Throws<FormatException>(() => StationStore.ParsePost(body));
         Assert.False(string.IsNullOrWhiteSpace(e.Message));
+    }
+
+    [Fact]
+    public void ParsePost_reads_tags_trimmed_lowercased_deduped()
+    {
+        var p = StationStore.ParsePost("""
+            {"name":"a","tracks":[{"url":"https://x/a.mp3","tags":[" Album:Foxtrot","album:foxtrot","song:x"]},{"url":"https://x/b.mp3"}]}
+            """);
+        Assert.Equal(["album:foxtrot", "song:x"], p.Tracks[0].Tags);
+        Assert.Null(p.Tracks[1].Tags);
+        Assert.Equal(["album:foxtrot"], StationStore.ParsePost("""{"name":"m","mix":{"tags":["ALBUM:Foxtrot"]}}""").Mix!.Tags);
     }
 
     [Fact]
@@ -165,6 +181,23 @@ public sealed class MixTests : IDisposable
         Assert.Equal(["new"], (await Draw(s, "m2", 10)).Distinct());
         Assert.Equal(["new", "other"], (await Draw(s, "m3", 40)).Distinct().Order());
         Assert.Null(await s.Next("m4"));
+    }
+
+    static Track Tagged(string n, params string[] tags) => new($"https://x/{n}.mp3", n, "", "", [.. tags]);
+
+    [Fact]
+    public async Task Tags_filter_matches_any_listed_tag_and_combines_with_regex()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", Tagged("fox", "album:foxtrot"), Tagged("sel", "album:selling-england", "song:firth"),
+            Tagged("abacab", "album:abacab"), T("untagged")));
+        await s.Upsert(Mix("m1", Spec() with { Tags = ["album:foxtrot", "album:selling-england"] }));
+        await s.Upsert(Mix("m2", Spec(title: "^sel$") with { Tags = ["album:foxtrot", "album:selling-england"] }));
+        await s.Upsert(Mix("m3", Spec() with { Tags = [] }));
+
+        Assert.Equal(["fox", "sel"], (await Draw(s, "m1", 40)).Distinct().Order());
+        Assert.Equal(["sel"], (await Draw(s, "m2", 10)).Distinct());
+        Assert.Equal(4, (await Draw(s, "m3", 80)).Distinct().Count());
     }
 
     [Fact]
@@ -282,6 +315,19 @@ public sealed class MixTests : IDisposable
         Assert.Equal(["a1"], (await Draw(s2, "m1", 5)).Distinct());
         Assert.Contains(await s2.Desired(), d => d.Name == "m1");
         Assert.DoesNotContain("tracks", File.ReadAllText(Path.Combine(dir, "m1.json")));
+    }
+
+    [Fact]
+    public async Task Track_and_mix_tags_survive_save_and_load()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", Tagged("fox", "album:foxtrot"), T("plain")));
+        await s.Upsert(Mix("m1", Spec() with { Tags = ["album:foxtrot"] }));
+
+        var s2 = NewStore();
+        Assert.Equal(["fox"], (await Draw(s2, "m1", 5)).Distinct());
+        Assert.Contains("\"tags\":[\"album:foxtrot\"]", File.ReadAllText(Path.Combine(dir, "a.json")));
+        Assert.DoesNotContain("\"tags\":null", File.ReadAllText(Path.Combine(dir, "a.json")));
     }
 
     [Fact]

@@ -160,7 +160,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         mix = s.Mix is { Spec: var m } ? new
         {
             stations = m.Stations, years = m.MinYear is null && m.MaxYear is null ? null : new int?[] { m.MinYear, m.MaxYear },
-            artist = m.Artist, album = m.Album, title = m.Title,
+            artist = m.Artist, album = m.Album, title = m.Title, tags = m.Tags,
         } : null,
     }, FileJson));
 
@@ -222,7 +222,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         }
     }
 
-    /// <summary>"mix": {stations?, years?: [min|null, max|null], artist?, album?, title?}; null when absent.</summary>
+    /// <summary>"mix": {stations?, years?: [min|null, max|null], artist?, album?, title?, tags?}; null when absent.</summary>
     static MixSpec? ParseMix(JsonElement r)
     {
         if (!Has(r, "mix")) return null;
@@ -246,7 +246,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             hi = Year(y[1]);
             if (lo > hi) throw new FormatException("mix.years: min is after max");
         }
-        var spec = new MixSpec(names, lo, hi, Str(m, "artist"), Str(m, "album"), Str(m, "title"));
+        var spec = new MixSpec(names, lo, hi, Str(m, "artist"), Str(m, "album"), Str(m, "title"), Tags(m, "mix.tags"));
         try { MixState.Validate(spec); }
         catch (ArgumentException e) { throw new FormatException("mix has a bad regex: " + e.Message); }
         return spec;
@@ -308,9 +308,19 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         {
             if (t.ValueKind != JsonValueKind.Object) throw new FormatException($"{what}: each track must be an object");
             var url = Str(t, "url") ?? throw new FormatException($"{what}: every track needs a url");
-            list.Add(new Track(url, Str(t, "title"), Str(t, "artist"), Str(t, "album")));
+            list.Add(new Track(url, Str(t, "title"), Str(t, "artist"), Str(t, "album"), Tags(t, "tags")));
         }
         return list;
+    }
+
+    /// <summary>Optional array of non-empty strings (trimmed, lowercased); null when absent.</summary>
+    static List<string>? Tags(JsonElement o, string what)
+    {
+        if (!Has(o, "tags")) return null;
+        var a = o.GetProperty("tags");
+        if (a.ValueKind != JsonValueKind.Array || a.EnumerateArray().Any(e => e.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(e.GetString())))
+            throw new FormatException($"{what} must be an array of non-empty strings");
+        return [.. a.EnumerateArray().Select(e => e.GetString()!.Trim().ToLowerInvariant()).Distinct()];
     }
 
     // ---- queries ---------------------------------------------------------------

@@ -39,8 +39,20 @@ python playlist.py scrape https://any-site/page-with-mp3-links -o mix.json   # g
 python playlist.py shuffle acdc.json                                           # randomize in place
 ```
 
-Playlist format: see `playlist.example.json` (`url` required; `title`, `artist`, `album` optional).
-Order = play order.
+Playlist format: see `playlist.example.json` (`url` required; `title`, `artist`, `album`, `tags`
+optional). Order = play order.
+
+**Tags** (for mix stations): tag a playlist from a band's rules file before pushing it:
+
+```sh
+dotnet run tools/tag.cs -- genesis.json tags/genesis.json   # in place; rerun after every scrape
+```
+
+`tags/<band>.json` lists studio albums (name, year) and their songs, each with optional extra
+regexes for bootleg spellings. A track whose title is one of those songs gets `song:<slug>`,
+`album:<slug>`, `album-year:<year>` (e.g. `song:firth-of-fifth`, `album:selling-england-by-the-pound`,
+`album-year:1973`); other tags on the track are kept. The tool prints the most common untagged
+titles, to grow the alias lists. Matching rules: top of `tools/tag.cs`.
 
 ## Player page
 
@@ -110,7 +122,8 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
 { "name": "classic", "color": "#8AFB17", "mix": {
     "stations": ["yes", "genesis"],
     "years": [null, 1979],
-    "artist": "regex", "album": "regex", "title": "regex" } }
+    "artist": "regex", "album": "regex", "title": "regex",
+    "tags": ["album:foxtrot", "album:trespass"] } }
 ```
 
 - `stations`: optional; omitted or empty = every eligible station. Live, broadcast and other mix
@@ -121,6 +134,9 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
   with no parseable year are excluded when `years` is set.
 - `artist`, `album`, `title`: optional regexes (.NET syntax, `(?i)` for case-insensitive); all given
   must match. 100 ms match timeout; a timeout counts as no match.
+- `tags`: optional; a track needs at least one of them (case-insensitive). Omitted or empty = no
+  tag filter. Example: the prog-70s station = Camel + Genesis songs from their pre-1979 studio albums,
+  from shows of any year: `{"stations": ["camel","genesis"], "tags": ["album:foxtrot", ...]}`.
 - Each song: a source station is chosen uniformly among those with a match, then a random matching
   track. Recent tracks (last 200) and the previous source are avoided when alternatives exist;
   tracks a source auto-skipped are excluded.

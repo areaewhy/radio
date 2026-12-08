@@ -1,0 +1,41 @@
+{
+  "note": "Genesis studio albums through 1978. songs: canonical title -> extra .NET regexes for bootleg spellings (case-insensitive, matched at the start of the title).",
+  "albums": [
+    { "album": "From Genesis to Revelation", "year": 1969, "songs": {
+      "Where the Sour Turns to Sweet": [], "In the Beginning": [], "Fireside Song": [], "The Serpent": [],
+      "Am I Very Wrong": [], "In the Wilderness": [], "The Conqueror": [], "In Hiding": [], "One Day": [],
+      "Window": [], "In Limbo": [], "The Silent Sun": [], "A Place to Call My Own": [], "A Winter's Tale": [], "That's Me": [] } },
+    { "album": "Trespass", "year": 1970, "songs": {
+      "Looking for Someone": [], "White Mountain": [], "Visions of Angels": [], "Stagnation": [], "Dusk": [], "The Knife": [] } },
+    { "album": "Nursery Cryme", "year": 1971, "songs": {
+      "The Musical Box": ["Mus\\w*\\s+Box"], "For Absent Friends": [], "The Return of the Giant Hogweed": [], "Seven Stones": [],
+      "Harold the Barrel": [], "Harlequin": [], "The Fountain of Salmacis": ["(?:Fountain\\s+of\\s+)?Salmacis\\w*"] } },
+    { "album": "Foxtrot", "year": 1972, "songs": {
+      "Watcher of the Skies": ["Wa\\w*\\s+(?:of|in)\\s+the\\s+Skies"], "Time Table": [], "Get 'Em Out by Friday": [],
+      "Can-Utility and the Coastliners": [], "Horizons": [], "Supper's Ready": [] } },
+    { "album": "Selling England by the Pound", "year": 1973, "songs": {
+      "Dancing with the Moonlit Knight": ["Dancing(?:\\s+Out)?\\s+With\\s+(?:the|a)\\s+Moo\\w*\\s+K?night", "Moonlit\\s+Knight"],
+      "I Know What I Like": [], "Firth of Fifth": ["Firth\\s+of\\s+Fif?th"], "More Fool Me": [], "The Battle of Epping Forest": [],
+      "After the Ordeal": [], "The Cinema Show": [], "Aisle of Plenty": [] } },
+    { "album": "The Lamb Lies Down on Broadway", "year": 1974, "songs": {
+      "The Lamb Lies Down on Broadway": ["Lamb\\s+Lies\\s+Down"], "Fly on a Windshield": ["Fly\\s+on\\s+(?:a|the)\\s+Windshield"],
+      "Broadway Melody of 1974": ["Broadway\\s+Melody"], "Cuckoo Cocoon": ["Cuckoo\\s+C\\w*"], "In the Cage": [],
+      "The Grand Parade of Lifeless Packaging": ["Grand\\s+Parade\\s+of\\s+Lifeless"], "Back in N.Y.C.": ["Back\\s+in\\s+N\\W*Y\\W*C"],
+      "Hairless Heart": [], "Counting Out Time": [], "The Carpet Crawlers": ["Carpet\\s+Crawl\\w*"],
+      "The Chamber of 32 Doors": ["Chambers?\\s+of\\s+32"], "Lilywhite Lilith": ["Lil[iy]white"], "The Waiting Room": [], "Anyway": [],
+      "Here Comes the Supernatural Anaesthetist": ["Supernatural\\s+Ana\\w*"], "The Lamia": [], "Silent Sorrow in Empty Boats": [],
+      "The Colony of Slippermen": ["(?:Colony\\s+of\\s+(?:the\\s+)?)?Slipperm[ae]n"], "Ravine": [],
+      "The Light Dies Down on Broadway": [], "Riding the Scree": [], "In the Rapids": [], "It": [] } },
+    { "album": "A Trick of the Tail", "year": 1976, "songs": {
+      "Dance on a Volcano": ["Dance\\s+on\\s+(?:a\\s+)?Volcano"], "Entangled": [], "Squonk": [], "Mad Man Moon": [],
+      "Robbery, Assault and Battery": ["Robbery\\W+Assa\\w*"], "Ripples": [], "A Trick of the Tail": [], "Los Endos": [] } },
+    { "album": "Wind & Wuthering", "year": 1976, "songs": {
+      "Eleventh Earl of Mar": ["11th\\s+Earl\\s+of\\s+Mar"], "One for the Vine": [], "Your Own Special Way": [], "Wot Gorilla": [],
+      "All in a Mouse's Night": [], "Blood on the Rooftops": [], "Unquiet Slumbers for the Sleepers": [],
+      "In That Quiet Earth": [], "Afterglow": ["After\\s?glow"] } },
+    { "album": "...And Then There Were Three...", "year": 1978, "songs": {
+      "Down and Out": [], "Undertow": [], "Ballad of Big": [], "Snowbound": [], "Burning Rope": [],
+      "Deep in the Motherlode": ["Deep\\s+in\\s+the\\s+Motherlo\\w*"], "Many Too Many": [], "Scenes from a Night's Dream": [],
+      "Say It's Alright Joe": ["Say\\s+It['’]?s\\s+Alright"], "The Lady Lies": [], "Follow You Follow Me": [] } }
+  ]
+}
