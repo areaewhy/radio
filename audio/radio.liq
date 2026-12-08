@@ -144,7 +144,7 @@ def make_station(name) =
   {name=name, broadcast=false, listeners=listeners, now=now, prev=prev,
    playing=queue.is_ready, elapsed=queue.elapsed, duration=queue.duration,
    on_air={false}, peek=peek, flush=flush, skip={queue.skip()},
-   stop={out.shutdown()}}
+   stop={out.shutdown()}, reset={listeners := 0}}
 end
 
 # Plays what a source client (BUTT, ffmpeg, the broadcast page) sends to
@@ -180,7 +180,7 @@ def make_broadcast(name) =
   {name=name, broadcast=true, listeners=listeners, now=now, prev=prev,
    playing={false}, elapsed={-1.}, duration={-1.},
    on_air={on_air()}, peek={[]}, flush=fun (_) -> (), skip={()},
-   stop={out.shutdown()}}
+   stop={out.shutdown()}, reset={listeners := 0}}
 end
 
 # [] or [station]
@@ -272,6 +272,35 @@ harbor.http.register(port=control_port, method="POST", "/internal/stations/:name
       message(res, 200, "skipped")
     end
   end)
+
+# Listener counts are +1/-1 on harbor connect/disconnect, and some disconnects are
+# never reported, so counts drift up for good (ghost listeners: skip votes need too
+# many, idle stations keep downloading). output.harbor has no client count, so check
+# the kernel: no stream socket open on PORT = nobody listening, reset every count.
+# Can't correct a count while anyone is connected (one port for all stations).
+def hex4(n) =
+  d = "0123456789ABCDEF"
+  def h(i) = string.sub(d, start=(n / i) mod 16, length=1) end
+  h(4096) ^ h(256) ^ h(16) ^ h(1)
+end
+port_hex = hex4(port)
+def open_sockets(proc) =
+  # /proc/net/tcp line: "sl local_addr:PORT rem_addr:PORT st ...", st 01 = established
+  def is_stream(line) =
+    f = list.filter(fun (x) -> x != "", string.split(separator=" ", line))
+    local = string.split(separator=":", list.nth(default="", f, 1))
+    list.nth(default="", local, 1) == port_hex and list.nth(default="", f, 3) == "01"
+  end
+  try list.length(list.filter(is_stream, string.split(separator="\n", file.contents(proc))))
+  catch _ do 0 end
+end
+thread.run(every=30., fun () -> begin
+  ghosts = list.fold(fun (n, kv) -> n + snd(kv).listeners(), 0, stations())
+  if ghosts > 0 and open_sockets("/proc/net/tcp") + open_sockets("/proc/net/tcp6") == 0 then
+    list.iter(fun (kv) -> snd(kv).reset(), stations())
+    log.important("No open streams: reset #{ghosts} ghost listener(s)")
+  end
+end)
 
 # Keeps the process alive (and the HTTP servers up) when no station exists yet.
 output.dummy(blank())
