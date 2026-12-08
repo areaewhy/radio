@@ -50,7 +50,10 @@ function pollNow(name) {
       // Poll again right after this song should end so the next title shows promptly;
       // votes in progress: faster, so everyone sees the count move.
       const left = d.duration > 0 && d.elapsed >= 0 ? (d.duration - d.elapsed) * 1000 + 1500 : 10000;
-      e.timer = setTimeout(() => pollNow(name), Math.max(1500, Math.min(d.downs ? 3000 : 10000, left)));
+      // Tuned in and the first song isn't on yet: every second, so its title shows as it starts.
+      const starting = engine.state.wanted && engine.state.station === name && !d.title && !d.broadcast;
+      e.timer = setTimeout(() => pollNow(name),
+        starting ? 1000 : Math.max(1500, Math.min(d.downs ? 3000 : 10000, left)));
       e.subs.forEach(f => f());
     })
     .catch(() => { e.timer = setTimeout(() => pollNow(name), 10000); });
@@ -80,6 +83,13 @@ function useStations() {
   }, []);
   return list;
 }
+
+// Tuning in to an idle station: the stream connects at once, but the server takes a few
+// seconds to fetch the first song. Say which step it's on so the page doesn't look frozen.
+const waiting = (m, eng, name) => !eng.wanted || eng.station !== name ? ''
+  : eng.reconnecting ? 'Reconnecting' : eng.connecting ? 'Connecting'
+  : m && !m.missing && !m.title && !m.broadcast ? 'Fetching the first song' : '';
+const Dots = () => html`<span class="dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span>`;
 
 function useEngine() {
   const [, bump] = useState(0);
@@ -196,13 +206,14 @@ function Player({ name }) {
   const [vol, setVol] = useState(engine.getVolume());
   const tunedHere = eng.wanted && eng.station === name;
   const p = useSongPos(m);
+  const wait = waiting(m, eng, name);
   if (m?.missing) return html`<main class="player"><${Link} class="back" href="/">← all stations<//>
     <h1>${name}</h1><p class="title">No such station</p></main>`;
   const title = m?.title || (m ? (m.broadcast ? (m.on_air ? 'On air' : 'Off air') : m.listeners ? 'Loading…' : 'Tune in to start') : ' ');
   return html`<main class="player" style=${{ '--c': m?.color || '#8AFB17' }}>
     ${!m?.hidden && html`<${Link} class="back" href="/">← all stations<//>`}
     <h1>${name}</h1>
-    <p class="title">${title}</p>
+    <p class="title" aria-live="polite">${wait ? html`${wait}<${Dots} />` : title}</p>
     <p class="artist">${[m?.artist, m?.album].filter(Boolean).join(' — ')}</p>
     <div class="progress" aria-hidden="true" style=${{ visibility: p ? 'visible' : 'hidden' }}>
       <div class="bar"><div class="fill" style=${{ width: p ? (100 * p.pos / p.len).toFixed(2) + '%' : 0 }}></div></div>
@@ -213,8 +224,8 @@ function Player({ name }) {
       <dt>Next</dt><dd>${label(m.upcoming) || '—'}</dd>
     </dl>`}
     <${Viz} name=${name} />
-    <button type="button" class=${'tune' + (tunedHere ? ' on' : '')}
-      onClick=${() => tunedHere ? engine.stop() : engine.tune(name)}>
+    <button type="button" class=${'tune' + (tunedHere ? ' on' : '') + (wait ? ' busy' : '')}
+      onClick=${() => { if (tunedHere) return engine.stop(); engine.tune(name); pollNow(name); }}>
       ${tunedHere ? (eng.reconnecting ? 'Reconnecting…' : 'Stop') : 'Tune in'}</button>
     <div class="thumbrow"><${Thumbs} name=${name} m=${m} tunedHere=${tunedHere} /></div>
     <p class="history">${m?.can_skip && m.plays ? `played ${m.plays}× · skipped ${m.skips || 0}×` : ''}</p>
@@ -229,7 +240,8 @@ function MiniBar({ name }) {
   const m = useNowPlaying(name);
   const eng = useEngine();
   const p = useSongPos(m);
-  const now = eng.reconnecting ? 'Reconnecting…' : label(m) || (m?.broadcast ? (m.on_air ? 'On air' : 'Off air') : 'Loading…');
+  const wait = waiting(m, eng, name);
+  const now = wait ? html`${wait}<${Dots} />` : label(m) || (m?.broadcast ? (m.on_air ? 'On air' : 'Off air') : 'Loading…');
   return html`<div class="mini" style=${{ '--c': m?.color || '#8AFB17' }} role="region" aria-label="Now playing">
     <div class="mprog"><div class="fill" style=${{ width: p ? (100 * p.pos / p.len).toFixed(2) + '%' : 0 }}></div></div>
     <${Link} class="mopen" href=${'/listen/' + encodeURIComponent(name)} aria-label=${'Open ' + name}>

@@ -12,6 +12,10 @@ control_port = int_of_string(environment.get(default="8001", "CONTROL_PORT"))
 api = environment.get(default="http://api:8081", "API_URL")
 bitrate = int_of_string(environment.get(default="128", "BITRATE"))
 prefetch = int_of_string(environment.get(default="3", "PREFETCH"))
+# Bytes sent at once to a new listener (Liquidsoap default 65534). Chrome only starts
+# playing after ~128 KB, so the default left ~4 s of "Connecting" on every tune in;
+# 160 KB (~10 s at 128k) starts it at once. Costs latency: listeners hear ~10 s behind.
+burst = int_of_string(environment.get(default="160000", "BURST"))
 # MD5 of the token: a broadcast source client sends the token as its password.
 token_md5 = string.case(lower=true,
   string.trim(environment.get(default="", "PLAYLIST_TOKEN_MD5")))
@@ -65,7 +69,7 @@ end
 def make_output(name, src, listeners) =
   out = output.harbor(
     %ffmpeg(format="mp3", %audio(codec="libmp3lame", b="#{bitrate}k")),
-    port=port, mount="stream/#{name}", format="audio/mpeg", src)
+    port=port, mount="stream/#{name}", format="audio/mpeg", burst=burst, src)
   # Logged to find which disconnects go unreported (grep "listener").
   out.on_connect(synchronous=false, fun (_) -> begin
     listeners := listeners() + 1

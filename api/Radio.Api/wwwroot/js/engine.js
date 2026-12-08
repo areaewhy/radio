@@ -12,7 +12,8 @@
 const audio = new Audio();
 audio.preload = 'none';
 
-export const state = { station: '', wanted: false, reconnecting: false };
+// connecting: from Tune in (or a reconnect) until the stream plays.
+export const state = { station: '', wanted: false, reconnecting: false, connecting: false };
 const subs = new Set();
 const emit = () => subs.forEach(f => f());
 export const subscribe = f => (subs.add(f), () => subs.delete(f));
@@ -55,6 +56,7 @@ let retry = 0, retryTimer = 0, lastTime = 0, lastMove = 0, ours = false;
 function connect() {
   clearTimeout(retryTimer);
   ours = true;   // the pause/load below is ours, not the OS's
+  state.connecting = true;
   audio.src = '/stream/' + encodeURIComponent(state.station) + '?t=' + Date.now();
   audio.play().catch(() => {}).finally(() => { ours = false; });
   lastMove = Date.now(); lastTime = 0;
@@ -75,13 +77,13 @@ export function tune(name) {
   emit();
 }
 export function stop() {
-  state.wanted = false; state.reconnecting = false;
+  state.wanted = false; state.reconnecting = false; state.connecting = false;
   clearTimeout(retryTimer); retryTimer = 0;
   ours = true; audio.pause(); audio.removeAttribute('src'); audio.load(); ours = false;
   emit();
 }
 
-audio.addEventListener('playing', () => { retry = 0; state.reconnecting = false; emit(); });
+audio.addEventListener('playing', () => { retry = 0; state.reconnecting = state.connecting = false; emit(); });
 audio.addEventListener('error', () => reconnect('error'));
 audio.addEventListener('ended', () => reconnect('ended'));   // a live stream only ends when it drops
 // A dropped stream also fires 'pause' (just before 'ended'/'error'): check after those.
