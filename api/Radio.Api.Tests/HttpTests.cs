@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -17,7 +18,7 @@ public sealed class HttpTests : IDisposable
     readonly FakeAudio audio = new();
     readonly List<WebApplicationFactory<Program>> factories = [];
 
-    HttpClient Client(string localPostOnly = "false", int internalPort = 0)
+    HttpClient Client(string localPostOnly = "false", int internalPort = 0, string engineLoopback = "false", IPAddress? remoteIp = null)
     {
         var f = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
@@ -26,7 +27,12 @@ public sealed class HttpTests : IDisposable
             b.UseSetting("LOCAL_POST_ONLY", localPostOnly);
             // TestServer connections report local port 0.
             b.UseSetting("INTERNAL_PORT", internalPort.ToString());
-            b.ConfigureTestServices(s => s.AddSingleton<IAudio>(audio));
+            b.UseSetting("ENGINE_LOOPBACK", engineLoopback);
+            b.ConfigureTestServices(s =>
+            {
+                s.AddSingleton<IAudio>(audio);
+                if (remoteIp is not null) s.AddSingleton<IStartupFilter>(new RemoteIp(remoteIp));
+            });
         });
         factories.Add(f);
         return f.CreateClient();
@@ -174,6 +180,33 @@ public sealed class HttpTests : IDisposable
         var t = await engine.GetFromJsonAsync<JsonElement>("/internal/next/rock");
         Assert.Equal("https://x/a.mp3", t.GetProperty("url").GetString());
         Assert.Equal(HttpStatusCode.NoContent, (await engine.GetAsync("/internal/next/nope")).StatusCode);
+    }
+
+    // IIS: one site port, so ENGINE_LOOPBACK lets the engine on this machine in.
+    [Theory]
+    [InlineData("true", "127.0.0.1", null, HttpStatusCode.OK)]
+    [InlineData("true", "::1", null, HttpStatusCode.OK)]
+    [InlineData("true", "::ffff:127.0.0.1", null, HttpStatusCode.OK)]
+    [InlineData("true", "127.0.0.1", "cf-ray", HttpStatusCode.NotFound)]           // cloudflared on the box
+    [InlineData("true", "127.0.0.1", "cf-connecting-ip", HttpStatusCode.NotFound)]
+    [InlineData("true", "192.168.1.20", null, HttpStatusCode.NotFound)]            // LAN
+    [InlineData("false", "127.0.0.1", null, HttpStatusCode.NotFound)]              // off by default
+    public async Task Engine_loopback_lets_only_local_non_cloudflare_callers_in(string on, string ip, string? header, HttpStatusCode want)
+    {
+        var c = Client(internalPort: 8081, engineLoopback: on, remoteIp: IPAddress.Parse(ip));
+        await c.SendAsync(PostPlaylist(Rock));
+        var req = new HttpRequestMessage(HttpMethod.Get, "/internal/next/rock");
+        if (header is not null) req.Headers.Add(header, "x");
+        Assert.Equal(want, (await c.SendAsync(req)).StatusCode);
+    }
+
+    sealed class RemoteIp(IPAddress ip) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((ctx, n) => { ctx.Connection.RemoteIpAddress = ip; return n(); });
+            next(app);
+        };
     }
 
     [Fact]

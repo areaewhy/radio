@@ -32,20 +32,35 @@ int internalPort = cfg.GetValue("INTERNAL_PORT", 8081);
 string tokenMd5 = (cfg["PLAYLIST_TOKEN_MD5"] ?? "").Trim().ToLowerInvariant();
 // true: refuse changes that came through Cloudflare; only callers on the box / LAN.
 bool localPostOnly = cfg["LOCAL_POST_ONLY"] == "true";
+// IIS (one site port, no INTERNAL_PORT): "true" also lets the engine reach /internal from
+// this machine (127.0.0.1 / ::1), unless the request came through Cloudflare.
+bool engineLoopback = cfg["ENGINE_LOOPBACK"] == "true";
 var www = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
 
 IResult Json(object body, int code = 200) => Results.Json(body, Radio.Api.Json.Options, statusCode: code);
 IResult Message(int code, string msg) => Json(new { message = msg }, code);
+
+// Cloudflare adds these to every request it forwards (tunnel or proxy), and an
+// outside caller cannot remove them: their presence means "came from the internet".
+static bool ViaCloudflare(HttpRequest req) =>
+    req.Headers.ContainsKey("cf-connecting-ip") || req.Headers.ContainsKey("cf-ray");
+
+// Engine callbacks: the internal port, or (ENGINE_LOOPBACK) a caller on this machine. A
+// cloudflared on the same box also connects from loopback, hence the Cloudflare check.
+bool FromEngine(HttpContext ctx)
+{
+    if (ctx.Connection.LocalPort == internalPort) return true;
+    if (!engineLoopback || ctx.Connection.RemoteIpAddress is not { } ip) return false;
+    if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+    return System.Net.IPAddress.IsLoopback(ip) && !ViaCloudflare(ctx.Request);
+}
 
 // Token check shared by POST and DELETE /playlist. null = go ahead.
 IResult? Refused(HttpRequest req)
 {
     var auth = req.Headers.Authorization.ToString();
     var given = auth.StartsWith("Bearer ", StringComparison.Ordinal) ? auth["Bearer ".Length..].Trim() : "";
-    // Cloudflare adds these to every request it forwards (tunnel or proxy), and an
-    // outside caller cannot remove them: their presence means "came from the internet".
-    var viaCloudflare = req.Headers.ContainsKey("cf-connecting-ip") || req.Headers.ContainsKey("cf-ray");
-    if (localPostOnly && viaCloudflare) return Message(403, "updates are only accepted from the local network");
+    if (localPostOnly && ViaCloudflare(req)) return Message(403, "updates are only accepted from the local network");
     if (tokenMd5 == "") return Message(403, "updates disabled (no token configured)");
     var md5 = given == "" ? "" : Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes(given)));
     if (md5 == "" || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(md5), Encoding.ASCII.GetBytes(tokenMd5)))
@@ -142,9 +157,9 @@ app.MapDelete("/playlist/{name}", async (string name, HttpRequest req, StationSt
     return await store.Delete(name) ? Message(200, $"{name}: deleted") : Message(404, $"no station {name}");
 });
 
-// ---- engine callbacks (internal port only) -------------------------------------------
+// ---- engine callbacks (internal port, or loopback under IIS) -------------------------
 var engine = app.MapGroup("/internal").AddEndpointFilter(async (ctx, next) =>
-    ctx.HttpContext.Connection.LocalPort == internalPort ? await next(ctx) : Results.NotFound());
+    FromEngine(ctx.HttpContext) ? await next(ctx) : Results.NotFound());
 
 engine.MapGet("/next/{name}", async (string name, StationStore store) =>
     await store.Next(name) is { } t ? Json(t) : Results.NoContent());
