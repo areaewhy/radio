@@ -14,8 +14,9 @@ bitrate = int_of_string(environment.get(default="128", "BITRATE"))
 prefetch = int_of_string(environment.get(default="3", "PREFETCH"))
 # Bytes sent at once to a new listener (Liquidsoap default 65534). Chrome only starts
 # playing after ~128 KB, so the default left ~4 s of "Connecting" on every tune in;
-# 160 KB (~10 s at 128k) starts it at once. Costs latency: listeners hear ~10 s behind.
-burst = int_of_string(environment.get(default="160000", "BURST"))
+# 160 KB (~10 s at 128k) starts it at once, but starts ~10 s behind live and with the
+# 15 s 'behind live' check in engine.js, slow machines loop reconnects. Back to the default.
+burst = int_of_string(environment.get(default="65534", "BURST"))
 # MD5 of the token: a broadcast source client sends the token as its password.
 token_md5 = string.case(lower=true,
   string.trim(environment.get(default="", "PLAYLIST_TOKEN_MD5")))
@@ -306,7 +307,8 @@ def open_sockets(proc) =
 end
 thread.run(every=30., fun () -> begin
   ghosts = list.fold(fun (n, kv) -> n + snd(kv).listeners(), 0, stations())
-  if ghosts > 0 and open_sockets("/proc/net/tcp") + open_sockets("/proc/net/tcp6") == 0 then
+  # No /proc (Windows): can't tell, so leave the counts alone rather than zero real listeners.
+  if ghosts > 0 and file.exists("/proc/net/tcp") and open_sockets("/proc/net/tcp") + open_sockets("/proc/net/tcp6") == 0 then
     list.iter(fun (kv) -> snd(kv).reset(), stations())
     log.important("No open streams: reset #{ghosts} ghost listener(s)")
   end
