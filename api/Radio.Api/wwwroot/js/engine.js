@@ -94,11 +94,9 @@ audio.addEventListener('pause', () => {
 setInterval(() => {
   if (!state.wanted || retryTimer) return;
   if (audio.currentTime !== lastTime) { lastTime = audio.currentTime; lastMove = Date.now(); }
-  // Slow machines can take a while to start; until 'playing', only the longer stall limit applies.
-  else if (Date.now() - lastMove > (state.connecting ? 20000 : 8000)) return reconnect('stalled');
-  // A fresh connection starts ~10 s behind live (the harbor burst), so allow well past that.
+  else if (Date.now() - lastMove > 8000) return reconnect('stalled');
   const b = audio.buffered;
-  if (!state.connecting && b.length && b.end(b.length - 1) - audio.currentTime > 25) reconnect('behind live');
+  if (b.length && b.end(b.length - 1) - audio.currentTime > 15) reconnect('behind live');
 }, 2000);
 
 // Lock screen / media keys ( https://developer.mozilla.org/en-US/docs/Web/API/Media_Session_API ).
