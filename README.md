@@ -308,3 +308,61 @@ gives a random `trycloudflare.com` URL.
 
 Caveat: Cloudflare's [CDN terms](https://www.cloudflare.com/service-specific-terms-application-services/)
 restrict serving large non-HTML media on non-Enterprise plans; a small hobby stream is a gray area.
+
+## Windows / IIS (no Docker)
+
+IIS takes Caddy's place and hosts the API; Liquidsoap runs as a Windows service next to it
+(it has its own HTTP server and audio clock, so it can't live inside IIS).
+
+| Piece | Runs as | Listens |
+|---|---|---|
+| API | IIS site, [in-process](https://learn.microsoft.com/aspnet/core/host-and-deploy/iis/in-process-hosting) | the site's port (80/443) |
+| Audio | Windows service ([WinSW](https://github.com/winsw/winsw) or NSSM) running `liquidsoap.exe radio.liq` | 8000 streams, 8001 control |
+
+1. **Install**: IIS with WebSockets (`Enable-WindowsOptionalFeature -Online -FeatureName IIS-WebServerRole,IIS-WebSockets,IIS-ManagementConsole -All`),
+   [URL Rewrite](https://www.iis.net/downloads/microsoft/url-rewrite),
+   [ARR 3.0](https://www.iis.net/downloads/microsoft/application-request-routing),
+   the [.NET 10 Hosting Bundle](https://learn.microsoft.com/aspnet/core/host-and-deploy/iis/hosting-bundle),
+   [Liquidsoap 2.4 for Windows](https://github.com/savonet/liquidsoap/releases).
+2. **ARR proxy on, no buffering** (or streams stall), long timeout:
+   ```powershell
+   & $env:windir\system32\inetsrv\appcmd.exe set config -section:system.webServer/proxy /enabled:true /preserveHostHeader:true /responseBufferLimit:0 /timeout:"24:00:00" /reverseRewriteHostInResponseHeaders:false /commit:apphost
+   ```
+3. **Publish** `dotnet publish api/Radio.Api -c Release -o C:\radio\site` and point the site at it.
+   In the generated `web.config`, add the audio route and the settings:
+   ```xml
+   <system.webServer>
+     <rewrite><rules>
+       <rule name="audio" stopProcessing="true">
+         <match url="^(stream|live)/(.*)" />
+         <action type="Rewrite" url="http://127.0.0.1:8000/{R:1}/{R:2}" />
+       </rule>
+     </rules></rewrite>
+     <urlCompression doDynamicCompression="false" />
+     <aspNetCore ...>
+       <environmentVariables>
+         <environmentVariable name="ENGINE_LOOPBACK" value="true" />
+         <environmentVariable name="DATA_DIR" value="C:\radio\data\stations" />
+         <environmentVariable name="AUDIO_URL" value="http://127.0.0.1:8001" />
+         <environmentVariable name="PLAYLIST_TOKEN_MD5" value="..." />
+       </environmentVariables>
+     </aspNetCore>
+   </system.webServer>
+   ```
+   `ENGINE_LOOPBACK=true`: IIS gives the app one port, so the engine callbacks (`/internal/*`)
+   answer callers on this machine instead of port 8081, except requests carrying Cloudflare
+   headers (a cloudflared on the same box connects from loopback too). Anything else on the box
+   that forwards internet traffic to IIS without those headers would count as local.
+4. **App pool** (the API runs background loops and writes `.pos` / `.playing` files):
+   Start Mode *AlwaysRunning*, site *Preload enabled*, Idle timeout *0*, regular recycling off,
+   `disableOverlappedRecycle=true` (two copies would write the same files). The pool identity
+   needs write access to `C:\radio\data`.
+5. **Audio service**: `liquidsoap.exe C:\radio\audio\radio.liq` with `API_URL=http://127.0.0.1`
+   (through IIS; add a `127.0.0.1` binding if the site is bound to a hostname),
+   `PLAYLIST_TOKEN_MD5`, `BITRATE=128`, `PREFETCH=3`.
+6. **Firewall**: no inbound allow rules for 8000/8001 (Liquidsoap listens on all interfaces).
+
+Differences from Docker: no ghost-listener reset (it reads `/proc/net/tcp`), so a disconnect the
+engine never reports keeps a listener counted until the engine restarts. Untested: Icecast
+source clients (BUTT) send a `SOURCE` request, which IIS/ARR may refuse; the browser broadcast
+page uses a WebSocket.
