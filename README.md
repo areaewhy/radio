@@ -16,6 +16,24 @@ not heard: the engine keeps `PREFETCH` tracks downloaded ahead, and streams neve
 the API. The API re-syncs the engine's stations every 5 s, so either can restart in any order.
 Tests: `dotnet test api`.
 
+```mermaid
+flowchart LR
+  B["Browser<br/>app.html + js"] -->|"pages, /stations, /nowplaying, /vote"| P
+  B -->|"/stream/name (MP3)"| P
+  W["Playlist pusher<br/>playlist.py, curl"] -->|"POST /playlist"| P
+  J["jellytune"]:::ext -->|"POST /playlist/name/sync"| P
+  S["Source client<br/>BUTT, broadcast page"]:::ext -->|"/live/name"| P
+  P["radio (Caddy) :8000"] -->|"everything else"| A
+  P -->|"/stream/*, /live/*"| L
+  A["api (.NET 10) :8080<br/>core: stations, now playing<br/>extras: votes, mixes + tags, live clock"] -->|":8001 create, flush, skip, status"| L
+  L["audio (Liquidsoap)"] -->|":8081 /internal/next, /internal/started"| A
+  A --- D[("/data/stations<br/>JSON per station")]
+  L -->|"downloads each track"| T[("track URLs")]
+  classDef ext stroke-dasharray: 5 5
+```
+
+Dashed: optional extras (live broadcast, jellytune live clock). A station that uses neither never touches them.
+
 | Path | What |
 |---|---|
 | `/` | station list (listening now, then all stations A-Z) |
