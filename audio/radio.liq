@@ -17,6 +17,10 @@ prefetch = int_of_string(environment.get(default="3", "PREFETCH"))
 # 160 KB (~10 s at 128k) starts it at once, but starts ~10 s behind live and with the
 # 15 s 'behind live' check in engine.js, slow machines loop reconnects. Back to the default.
 burst = int_of_string(environment.get(default="65534", "BURST"))
+# Seconds a playlist station keeps running after its last listener leaves (a page
+# reload or reconnect finds it still up). After that it is shut down: no clock, no
+# decode, no encode, no downloads, until someone tunes in again.
+idle_grace = float_of_string(environment.get(default="60", "IDLE_GRACE"))
 # MD5 of the token: a broadcast source client sends the token as its password.
 token_md5 = string.case(lower=true,
   string.trim(environment.get(default="", "PLAYLIST_TOKEN_MD5")))
@@ -67,10 +71,12 @@ def report_started(name, track_url, listeners) =
   end
 end
 
-def make_output(name, src, listeners) =
+# Listeners ask for /stream/<name>, which wakes the station and redirects here
+# (see the /stream/:name handler below): the mount only exists while it is awake.
+def make_output(name, src, listeners, idle_since) =
   out = output.harbor(
     %ffmpeg(format="mp3", %audio(codec="libmp3lame", b="#{bitrate}k")),
-    port=port, mount="stream/#{name}", format="audio/mpeg", burst=burst, src)
+    port=port, mount="stream/#{name}/on", format="audio/mpeg", burst=burst, src)
   # Logged to find which disconnects go unreported (grep "listener").
   out.on_connect(synchronous=false, fun (_) -> begin
     listeners := listeners() + 1
@@ -78,6 +84,7 @@ def make_output(name, src, listeners) =
   end)
   out.on_disconnect(synchronous=false, fun (_) -> begin
     listeners := if listeners() > 0 then listeners() - 1 else 0 end
+    if listeners() == 0 then idle_since := time() end
     log.important("Station #{name}: listener disconnected (#{listeners()})")
   end)
   out
@@ -101,61 +108,111 @@ decoder.metadata.add(reentrant=true, "lufs_track_gain", fun (~metadata, fname) -
     end
   end
 end)
+# Native peak limiter (compressor at 20:1, -1 dB), not ffmpeg's alimiter: a filter
+# graph leaves ~15 threads behind every time a station sleeps, and copies every
+# frame out to ffmpeg and back.
 def level(s) =
   s = normalize_track_gain(s)
-  def mkfilter(graph) =
-    raw = track.ffmpeg.raw.encode.audio(%ffmpeg(%audio.raw), source.tracks(s).audio)
-    a = ffmpeg.filter.audio.input(graph, raw)
-    a = ffmpeg.filter.alimiter(graph, limit=0.891, attack=5., release=50.,
-      level=false, a)
-    a = track.ffmpeg.raw.decode.audio(ffmpeg.filter.audio.output(graph, a))
-    source({audio=a, metadata=track.metadata(a), track_marks=track.track_marks(a)})
-  end
-  ffmpeg.filter.create(mkfilter)
+  a = track.audio.compress(threshold=-1., ratio=20., knee=0., attack=5.,
+    release=50., source.tracks(s).audio)
+  source({audio=a, metadata=track.metadata(a), track_marks=track.track_marks(a)})
 end
 
+# Calls the function a ref holds.
+def call(r) =
+  f = r()
+  f()
+end
+
+# A playlist station only runs while someone listens: wake() builds its chain on
+# the first tune in, sleep_if_idle() shuts it down idle_grace seconds after the
+# last listener leaves. Asleep it costs nothing (26 always-on stations kept every
+# clock behind real time: each one's frame work shares one core).
 def make_station(name) =
   listeners = ref(0)
   now = ref([])
   prev = ref([])
   gen = ref(0)   # bumped by every flush
-  # Only fetch new tracks while someone is listening: an idle station finishes
-  # what it already downloaded, then plays silence. Keeps source-site load low.
-  queue = request.dynamic(prefetch=prefetch, retry_delay=1.,
-    available={listeners() > 0}, {next_from_api(name, gen)})
-  src = mksafe(level(mksafe(queue)))   # the ffmpeg filter output counts as fallible
-  src.on_metadata(synchronous=false, fun (m) -> begin
-    if m["radio_gen"] != "#{gen()}" then
-      # Fetched before the last flush (it was still downloading): not wanted any more.
-      log.important("Station #{name}: skipping a track fetched before the last flush")
-      queue.skip()
-    else
-      cur = now()
-      if m["radio_url"] != cur["radio_url"] then
-        prev := cur
-        report_started(name, m["radio_url"], listeners())
+  idle_since = ref(time())
+  awake = ref(false)
+  # The running chain's controls; no-ops while asleep.
+  shut = ref({()})
+  q_skip = ref({()})
+  q_clear = ref({()})
+  q_peek = ref({[]})
+  q_ready = ref({false})
+  q_elapsed = ref({-1.})
+  q_duration = ref({-1.})
+  def wake() =
+    if not awake() then
+      awake := true
+      idle_since := time()
+      # Only fetch new tracks while someone is listening: in the grace period an
+      # idle station finishes what it already downloaded, then plays silence.
+      queue = request.dynamic(prefetch=prefetch, retry_delay=1.,
+        available={listeners() > 0}, {next_from_api(name, gen)})
+      src = mksafe(level(mksafe(queue)))
+      src.on_metadata(synchronous=false, fun (m) -> begin
+        if m["radio_gen"] != "#{gen()}" then
+          # Fetched before the last flush (it was still downloading): not wanted any more.
+          log.important("Station #{name}: skipping a track fetched before the last flush")
+          queue.skip()
+        else
+          cur = now()
+          if m["radio_url"] != cur["radio_url"] then
+            prev := cur
+            report_started(name, m["radio_url"], listeners())
+          end
+          now := m
+        end
+      end)
+      out = make_output(name, src, listeners, idle_since)
+      out.start()   # registers the mount now, before the redirect is followed
+      shut := {out.shutdown()}
+      q_skip := {queue.skip()}
+      q_clear := {queue.set_queue([])}
+      q_peek := fun () -> begin
+        q = queue.queue()
+        if list.length(q) > 0 then
+          m = request.metadata(list.hd(q))
+          [{title=m["title"], artist=m["artist"]}]
+        else [] end
       end
-      now := m
+      q_ready := queue.is_ready
+      q_elapsed := queue.elapsed
+      q_duration := queue.duration
+      log.important("Station #{name}: awake")
     end
-  end)
-  out = make_output(name, src, listeners)
-  def peek() =
-    q = queue.queue()
-    if list.length(q) > 0 then
-      m = request.metadata(list.hd(q))
-      [{title=m["title"], artist=m["artist"]}]
-    else [] end
+  end
+  def sleep() =
+    if awake() then
+      awake := false
+      call(shut)
+      shut := {()}
+      q_skip := {()}
+      q_clear := {()}
+      q_peek := {[]}
+      q_ready := {false}
+      q_elapsed := {-1.}
+      q_duration := {-1.}
+      listeners := 0
+      log.important("Station #{name}: asleep")
+    end
+  end
+  def sleep_if_idle() =
+    if awake() and listeners() == 0 and time() - idle_since() >= idle_grace then sleep() end
   end
   def flush(skip) =
     gen := gen() + 1      # tracks still downloading now are dropped when they start
-    queue.set_queue([])   # drop prefetched tracks
-    if skip then queue.skip() end
+    call(q_clear)         # drop prefetched tracks
+    if skip then call(q_skip) end
   end
-  log.important("Station #{name}: up")
+  log.important("Station #{name}: up (asleep until someone tunes in)")
   {name=name, broadcast=false, listeners=listeners, now=now, prev=prev,
-   playing=queue.is_ready, elapsed=queue.elapsed, duration=queue.duration,
-   on_air={false}, peek=peek, flush=flush, skip={queue.skip()},
-   stop={out.shutdown()}, reset={listeners := 0}}
+   playing={call(q_ready)}, elapsed={call(q_elapsed)}, duration={call(q_duration)},
+   on_air={false}, peek={call(q_peek)}, flush=flush, skip={call(q_skip)},
+   wake=wake, sleep_if_idle=sleep_if_idle,
+   stop=sleep, reset={listeners := 0}}
 end
 
 # Plays what a source client (BUTT, ffmpeg, the broadcast page) sends to
@@ -186,11 +243,13 @@ def make_broadcast(name) =
     if m["title"] != cur["title"] then prev := cur end
     now := m
   end)
-  out = make_output(name, mksafe(live), listeners)
+  # Always on: a source client can go on air at any time.
+  out = make_output(name, mksafe(live), listeners, ref(0.))
   log.important("Station #{name}: broadcast")
   {name=name, broadcast=true, listeners=listeners, now=now, prev=prev,
    playing={false}, elapsed={-1.}, duration={-1.},
    on_air={on_air()}, peek={[]}, flush=fun (_) -> (), skip={()},
+   wake={()}, sleep_if_idle={()},
    stop={out.shutdown()}, reset={listeners := 0}}
 end
 
@@ -313,6 +372,27 @@ thread.run(every=30., fun () -> begin
     log.important("No open streams: reset #{ghosts} ghost listener(s)")
   end
 end)
+
+# Listener entry point: wake the station, then send the player to its mount. One
+# handler for all stations; registered before any mount, so it sees /stream/<name>
+# first (harbor tries handlers in order), and /stream/<name>/on goes to the output.
+harbor.http.register(port=port, method="GET", "/stream/:name", fun (req, res) -> begin
+  name = list.assoc(default="", "name", req.query)
+  s = find(name)
+  if list.length(s) == 0 then
+    res.status_code(404)
+    res.data("no station #{name}")
+  else
+    st = list.hd(s)
+    st.wake()
+    res.status_code(302)
+    res.header("Location", "/stream/#{name}/on")
+    res.header("Cache-Control", "no-store")
+    res.data("")
+  end
+end)
+
+thread.run(every=10., fun () -> list.iter(fun (kv) -> snd(kv).sleep_if_idle(), stations()))
 
 # Keeps the process alive (and the HTTP servers up) when no station exists yet.
 output.dummy(blank())
