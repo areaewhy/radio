@@ -1,0 +1,384 @@
+{
+  "note": "Bruce Springsteen studio albums from MusicBrainz (tools/enrich.cs, artist 70248960-cb53-4ea4-943a-edb18f7d336f). songs: canonical title -> extra .NET regexes for bootleg spellings (case-insensitive, matched at the start of the title).",
+  "albums": [
+    {
+      "album": "Greetings From Asbury Park, N.J",
+      "year": 1973,
+      "songs": {
+        "Blinded by the Light": [],
+        "Growin' Up": [],
+        "Mary Queen of Arkansas": [],
+        "Does This Bus Stop at 82nd Street": [],
+        "Lost in the Flood": [],
+        "The Angel": [],
+        "For You": [],
+        "Spirit in the Night": [],
+        "It's Hard to Be a Saint in the City": []
+      }
+    },
+    {
+      "album": "The Wild, the Innocent & The E Street Shuffle",
+      "year": 1973,
+      "songs": {
+        "The E Street Shuffle": [],
+        "4th of July, Asbury Park": [],
+        "Kitty's Back": [],
+        "Wild Billy's Circus Story": [],
+        "Incident on 57th Street": [],
+        "Rosalita": [],
+        "New York City Serenade": []
+      }
+    },
+    {
+      "album": "Born to Run",
+      "year": 1975,
+      "songs": {
+        "Thunder Road": [],
+        "Tenth Avenue Freeze-Out": [],
+        "Night": [],
+        "Backstreets": [],
+        "Born to Run": [],
+        "She's the One": [],
+        "Meeting Across the River": [],
+        "Jungleland": []
+      }
+    },
+    {
+      "album": "Darkness on the Edge of Town",
+      "year": 1978,
+      "songs": {
+        "Badlands": [],
+        "Adam Raised a Cain": [],
+        "Something in the Night": [],
+        "Candy's Room": [],
+        "Racing in the Street": [],
+        "The Promised Land": [],
+        "Factory": [],
+        "Streets of Fire": [],
+        "Prove It All Night": [],
+        "Darkness on the Edge of Town": []
+      }
+    },
+    {
+      "album": "The River",
+      "year": 1980,
+      "songs": {
+        "The Ties That Bind": [],
+        "Sherry Darling": [],
+        "Jackson Cage": [],
+        "Two Hearts": [],
+        "Independence Day": [],
+        "Hungry Heart": [],
+        "Out in the Street": [],
+        "Crush on You": [],
+        "You Can Look": [],
+        "I Wanna Marry You": [],
+        "The River": [],
+        "Point Blank": [],
+        "Cadillac Ranch": [],
+        "I'm a Rocker": [],
+        "Fade Away": [],
+        "Stolen Car": [],
+        "Ramrod": [],
+        "The Price You Pay": [],
+        "Drive All Night": [],
+        "Wreck on the Highway": []
+      }
+    },
+    {
+      "album": "Nebraska",
+      "year": 1982,
+      "songs": {
+        "Nebraska": [],
+        "Atlantic City": [],
+        "Mansion on the Hill": [],
+        "Johnny 99": [],
+        "Highway Patrolman": [],
+        "State Trooper": [],
+        "Used Cars": [],
+        "Open All Night": [],
+        "My Father's House": [],
+        "Reason to Believe": []
+      }
+    },
+    {
+      "album": "Born in the U.S.A",
+      "year": 1984,
+      "songs": {
+        "Born in the U.S.A": [],
+        "Cover Me": [],
+        "Darlington County": [],
+        "Working on the Highway": [],
+        "Downbound Train": [],
+        "I'm on Fire": [],
+        "No Surrender": [],
+        "Bobby Jean": [],
+        "I'm Goin' Down": [],
+        "Glory Days": [],
+        "Dancing in the Dark": [],
+        "My Hometown": []
+      }
+    },
+    {
+      "album": "Tunnel of Love",
+      "year": 1987,
+      "songs": {
+        "Ain't Got You": [],
+        "Tougher Than the Rest": [],
+        "All That Heaven Will Allow": [],
+        "Spare Parts": [],
+        "Cautious Man": [],
+        "Walk Like a Man": [],
+        "Tunnel of Love": [],
+        "Two Faces": [],
+        "Brilliant Disguise": [],
+        "One Step Up": [],
+        "When You're Alone": [],
+        "Valentine's Day": []
+      }
+    },
+    {
+      "album": "Human Touch",
+      "year": 1992,
+      "songs": {
+        "Human Touch": [],
+        "Soul Driver": [],
+        "57 Channels": [],
+        "Cross My Heart": [],
+        "Gloria's Eyes": [],
+        "With Every Wish": [],
+        "Roll of the Dice": [],
+        "Real World": [],
+        "All or Nothin' at All": [],
+        "Man's Job": [],
+        "I Wish I Were Blind": [],
+        "The Long Goodbye": [],
+        "Real Man": [],
+        "Pony Boy": []
+      }
+    },
+    {
+      "album": "Lucky Town",
+      "year": 1992,
+      "songs": {
+        "Better Days": [],
+        "Lucky Town": [],
+        "Local Hero": [],
+        "If I Should Fall Behind": [],
+        "Leap of Faith": [],
+        "The Big Muddy": [],
+        "Living Proof": [],
+        "Book of Dreams": [],
+        "Souls of the Departed": [],
+        "My Beautiful Reward": []
+      }
+    },
+    {
+      "album": "The Ghost of Tom Joad",
+      "year": 1995,
+      "songs": {
+        "The Ghost of Tom Joad": [],
+        "Straight Time": [],
+        "Highway 29": [],
+        "Youngstown": [],
+        "Sinaloa Cowboys": [],
+        "The Line": [],
+        "Balboa Park": [],
+        "Dry Lightning": [],
+        "The New Timer": [],
+        "Across the Border": [],
+        "Galveston Bay": [],
+        "My Best Was Never Good Enough": []
+      }
+    },
+    {
+      "album": "The Rising",
+      "year": 2002,
+      "songs": {
+        "Lonesome Day": [],
+        "Into the Fire": [],
+        "Waitin' on a Sunny Day": [],
+        "Nothing Man": [],
+        "Countin' On a Miracle": [],
+        "Empty Sky": [],
+        "Worlds Apart": [],
+        "Let's Be Friends": [],
+        "Further On": [],
+        "The Fuse": [],
+        "Mary's Place": [],
+        "You're Missing": [],
+        "The Rising": [],
+        "Paradise": [],
+        "My City of Ruins": []
+      }
+    },
+    {
+      "album": "Devils & Dust",
+      "year": 2005,
+      "songs": {
+        "Devils & Dust": [],
+        "All the Way Home": [],
+        "Reno": [],
+        "Long Time Comin'": [],
+        "Black Cowboys": [],
+        "Maria's Bed": [],
+        "Silver Palomino": [],
+        "Jesus Was an Only Son": [],
+        "Leah": [],
+        "The Hitter": [],
+        "All I'm Thinkin' About": [],
+        "Matamoros Banks": []
+      }
+    },
+    {
+      "album": "We Shall Overcome",
+      "year": 2006,
+      "songs": {
+        "Old Dan Tucker": [],
+        "Jesse James": [],
+        "Mrs. McGrath": [],
+        "O Mary Don't You Weep": [],
+        "John Henry": [],
+        "Erie Canal": [],
+        "Jacob's Ladder": [],
+        "My Oklahoma Home": [],
+        "Eyes on the Prize": [],
+        "Shenandoah": [],
+        "Pay Me My Money Down": [],
+        "We Shall Overcome": [],
+        "Froggie Went a Courtin'": [],
+        "Buffalo Gals": [],
+        "How Can I Keep From Singing": []
+      }
+    },
+    {
+      "album": "Magic",
+      "year": 2007,
+      "songs": {
+        "Radio Nowhere": [],
+        "You'll Be Comin' Down": [],
+        "Livin' in the Future": [],
+        "Your Own Worst Enemy": [],
+        "Gypsy Biker": [],
+        "Girls in Their Summer Clothes": [],
+        "I'll Work for Your Love": [],
+        "Magic": [],
+        "Last to Die": [],
+        "Long Walk Home": [],
+        "Devil's Arcade": [],
+        "Terry's Song": []
+      }
+    },
+    {
+      "album": "Working on a Dream",
+      "year": 2008,
+      "songs": {
+        "Outlaw Pete": [],
+        "My Lucky Day": [],
+        "Working on a Dream": [],
+        "Queen of the Supermarket": [],
+        "What Love Can Do": [],
+        "This Life": [],
+        "Good Eye": [],
+        "Tomorrow Never Knows": [],
+        "Life Itself": [],
+        "Kingdom of Days": [],
+        "Surprise, Surprise": [],
+        "The Last Carnival": [],
+        "The Wrestler": []
+      }
+    },
+    {
+      "album": "Wrecking Ball",
+      "year": 2012,
+      "songs": {
+        "We Take Care of Our Own": [],
+        "Easy Money": [],
+        "Shackled and Drawn": [],
+        "Jack of All Trades": [],
+        "Death to My Hometown": [],
+        "This Depression": [],
+        "Wrecking Ball": [],
+        "You've Got It": [],
+        "Rocky Ground": [],
+        "Land of Hope and Dreams": [],
+        "We Are Alive": []
+      }
+    },
+    {
+      "album": "High Hopes",
+      "year": 2014,
+      "songs": {
+        "High Hopes": [],
+        "Harry's Place": [],
+        "American Skin": [],
+        "Just Like Fire Would": [],
+        "Down in the Hole": [],
+        "Heaven's Wall": [],
+        "Frankie Fell in Love": [],
+        "This Is Your Sword": [],
+        "Hunter of Invisible Game": [],
+        "The Wall": [],
+        "Dream Baby Dream": []
+      }
+    },
+    {
+      "album": "Western Stars",
+      "year": 2019,
+      "songs": {
+        "Hitch Hikin'": [],
+        "The Wayfarer": [],
+        "Tucson Train": [],
+        "Western Stars": [],
+        "Sleepy Joe's Café": [],
+        "Drive Fast": [],
+        "Chasin' Wild Horses": [],
+        "Sundown": [],
+        "Somewhere North of Nashville": [],
+        "Stones": [],
+        "There Goes My Miracle": [],
+        "Hello Sunshine": [],
+        "Moonlight Motel": []
+      }
+    },
+    {
+      "album": "Letter to You",
+      "year": 2020,
+      "songs": {
+        "One Minute You're Here": [],
+        "Letter to You": [],
+        "Burnin' Train": [],
+        "Janey Needs a Shooter": [],
+        "Last Man Standing": [],
+        "The Power of Prayer": [],
+        "House of a Thousand Guitars": [],
+        "Rainmaker": [],
+        "If I Was the Priest": [],
+        "Ghosts": [],
+        "Song for Orphans": [],
+        "I'll See You in My Dreams": []
+      }
+    },
+    {
+      "album": "Only the Strong Survive",
+      "year": 2022,
+      "songs": {
+        "Only the Strong Survive": [],
+        "Soul Days": [],
+        "Nightshift": [],
+        "Do I Love You": [],
+        "The Sun Ain't Gonna Shine Anymore": [],
+        "Turn Back the Hands of Time": [],
+        "When She Was My Girl": [],
+        "Hey, Western Union Man": [],
+        "I Wish It Would Rain": [],
+        "Don't Play That Song": [],
+        "Any Other Way": [],
+        "I Forgot to Be Your Lover": [],
+        "7 Rooms of Gloom": [],
+        "What Becomes of the Brokenhearted": [],
+        "Someday We'll Be Together": []
+      }
+    }
+  ]
+}

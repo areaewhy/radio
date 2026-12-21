@@ -1,0 +1,294 @@
+{
+  "note": "AC/DC studio albums from MusicBrainz (tools/enrich.cs, artist 66c662b6-6e2f-4930-8610-912e24c63ed1). songs: canonical title -> extra .NET regexes for bootleg spellings (case-insensitive, matched at the start of the title).",
+  "albums": [
+    {
+      "album": "High Voltage",
+      "year": 1975,
+      "songs": {
+        "Baby, Please Don't Go": [],
+        "She's Got Balls": [],
+        "Little Lover": [],
+        "Stick Around": [],
+        "Soul Stripper": [],
+        "You Ain't Got a Hold on Me": [],
+        "Love Song": [],
+        "Show Business": []
+      }
+    },
+    {
+      "album": "T.N.T",
+      "year": 1975,
+      "songs": {
+        "It's a Long Way to the Top": [],
+        "Rock 'n' Roll Singer": [],
+        "The Jack": [],
+        "Live Wire": [],
+        "T.N.T": [],
+        "Rocker": [],
+        "Can I Sit Next to You Girl": [],
+        "High Voltage": [],
+        "School Days": []
+      }
+    },
+    {
+      "album": "Dirty Deeds Done Dirt Cheap",
+      "year": 1976,
+      "songs": {
+        "Dirty Deeds Done Dirt Cheap": [
+          "Dirty[\\s\\-_.,]+Deeds"
+        ],
+        "Love at First Feel": [],
+        "Big Balls": [],
+        "Problem Child": [],
+        "There's Gonna Be Some Rockin'": [],
+        "Ain't No Fun Waiting Round to Be a Millionaire": [],
+        "Ride On": [],
+        "Squealer": [],
+        "Jailbreak": []
+      }
+    },
+    {
+      "album": "Let There Be Rock",
+      "year": 1977,
+      "songs": {
+        "Go Down": [],
+        "Dog Eat Dog": [],
+        "Let There Be Rock": [],
+        "Bad Boy Boogie": [],
+        "Overdose": [],
+        "Crabsody in Blue": [],
+        "Hell Ain't a Bad Place to Be": [],
+        "Whole Lotta Rosie": []
+      }
+    },
+    {
+      "album": "Powerage",
+      "year": 1978,
+      "songs": {
+        "Down Payment Blues": [],
+        "Gimme a Bullet": [],
+        "Sin City": [],
+        "What's Next to the Moon": [],
+        "Gone Shootin'": [],
+        "Up to My Neck in You": [],
+        "Kicked in the Teeth": [],
+        "Riff Raff": [],
+        "Rock 'n' Roll Damnation": []
+      }
+    },
+    {
+      "album": "Highway to Hell",
+      "year": 1979,
+      "songs": {
+        "Highway to Hell": [],
+        "Walk All Over You": [],
+        "Touch Too Much": [],
+        "Beating Around the Bush": [],
+        "Shot Down in Flames": [],
+        "Get It Hot": [],
+        "Love Hungry Man": [],
+        "Night Prowler": [],
+        "Girls Got Rhythm": [],
+        "If You Want Blood": []
+      }
+    },
+    {
+      "album": "Back in Black",
+      "year": 1980,
+      "songs": {
+        "Hells Bells": [],
+        "Shoot to Thrill": [],
+        "What Do You Do for Money Honey": [],
+        "Given the Dog a Bone": [],
+        "Let Me Put My Love Into You": [],
+        "Back in Black": [],
+        "You Shook Me All Night Long": [],
+        "Have a Drink on Me": [],
+        "Shake a Leg": [],
+        "Rock and Roll Ain't Noise Pollution": []
+      }
+    },
+    {
+      "album": "For Those About to Rock",
+      "year": 1981,
+      "songs": {
+        "For Those About to Rock": [],
+        "Put the Finger on You": [],
+        "Let's Get It Up": [],
+        "Inject the Venom": [],
+        "Snowballed": [],
+        "Evil Walks": [],
+        "C.O.D": [],
+        "Breaking the Rules": [],
+        "Night of the Long Knives": [],
+        "Spellbound": []
+      }
+    },
+    {
+      "album": "Flick of the Switch",
+      "year": 1983,
+      "songs": {
+        "Rising Power": [],
+        "This House Is on Fire": [],
+        "Flick of the Switch": [],
+        "Nervous Shakedown": [],
+        "Landslide": [],
+        "Guns for Hire": [],
+        "Deep in the Hole": [],
+        "Bedlam in Belgium": [],
+        "Badlands": [],
+        "Brain Shake": []
+      }
+    },
+    {
+      "album": "Fly on the Wall",
+      "year": 1985,
+      "songs": {
+        "Fly on the Wall": [],
+        "Shake Your Foundations": [],
+        "First Blood": [],
+        "Danger": [],
+        "Sink the Pink": [],
+        "Playing With Girls": [],
+        "Stand Up": [],
+        "Hell or High Water": [],
+        "Back in Business": [],
+        "Send for the Man": []
+      }
+    },
+    {
+      "album": "Who Made Who",
+      "year": 1986,
+      "songs": {
+        "Who Made Who": [],
+        "D.T.": [],
+        "Chase the Ace": []
+      }
+    },
+    {
+      "album": "Blow Up Your Video",
+      "year": 1988,
+      "songs": {
+        "Heatseeker": [],
+        "That's the Way I Wanna Rock 'n' Roll": [],
+        "Meanstreak": [],
+        "Go Zone": [],
+        "Kissin' Dynamite": [],
+        "Nick of Time": [],
+        "Some Sin for Nuthin'": [],
+        "Ruff Stuff": [],
+        "Two's Up": [],
+        "This Means War": []
+      }
+    },
+    {
+      "album": "The Razors Edge",
+      "year": 1990,
+      "songs": {
+        "Thunderstruck": [],
+        "Fire Your Guns": [],
+        "Moneytalks": [],
+        "The Razors Edge": [],
+        "Mistress for Christmas": [],
+        "Rock Your Heart Out": [],
+        "Are You Ready": [],
+        "Got You by the Balls": [],
+        "Shot of Love": [],
+        "Let's Make It": [],
+        "Goodbye & Good Riddance to Bad Luck": [],
+        "If You Dare": []
+      }
+    },
+    {
+      "album": "Ballbreaker",
+      "year": 1995,
+      "songs": {
+        "Hard as a Rock": [],
+        "Cover You in Oil": [],
+        "The Furor": [],
+        "Boogie Man": [],
+        "The Honey Roll": [],
+        "Burnin' Alive": [],
+        "Hail Caesar": [],
+        "Love Bomb": [],
+        "Caught With Your Pants Down": [],
+        "Whiskey on the Rocks": [],
+        "Ballbreaker": []
+      }
+    },
+    {
+      "album": "Stiff Upper Lip",
+      "year": 2000,
+      "songs": {
+        "Stiff Upper Lip": [],
+        "Meltdown": [],
+        "House of Jazz": [],
+        "Hold Me Back": [],
+        "Safe in New York City": [],
+        "Can't Stand Still": [],
+        "Can't Stop Rock 'n' Roll": [],
+        "Satellite Blues": [],
+        "Damned": [],
+        "Come and Get It": [],
+        "All Screwed Up": [],
+        "Give It Up": []
+      }
+    },
+    {
+      "album": "Black Ice",
+      "year": 2008,
+      "songs": {
+        "Rock 'n' Roll Train": [],
+        "Skies on Fire": [],
+        "Big Jack": [],
+        "Anything Goes": [],
+        "War Machine": [],
+        "Smash 'n' Grab": [],
+        "Spoilin' for a Fight": [],
+        "Wheels": [],
+        "Decibel": [],
+        "Stormy May Day": [],
+        "She Likes Rock 'n' Roll": [],
+        "Money Made": [],
+        "Rock 'n' Roll Dream": [],
+        "Rocking All the Way": [],
+        "Black Ice": []
+      }
+    },
+    {
+      "album": "Rock or Bust",
+      "year": 2014,
+      "songs": {
+        "Rock or Bust": [],
+        "Play Ball": [],
+        "Rock the Blues Away": [],
+        "Miss Adventure": [],
+        "Dogs of War": [],
+        "Got Some Rock & Roll Thunder": [],
+        "Hard Times": [],
+        "Baptism by Fire": [],
+        "Rock the House": [],
+        "Sweet Candy": [],
+        "Emission Control": []
+      }
+    },
+    {
+      "album": "Power Up",
+      "year": 2020,
+      "songs": {
+        "Realize": [],
+        "Rejection": [],
+        "Shot in the Dark": [],
+        "Through the Mists of Time": [],
+        "Kick You When You're Down": [],
+        "Witch's Spell": [],
+        "Demon Fire": [],
+        "Wild Reputation": [],
+        "No Man's Land": [],
+        "Systems Down": [],
+        "Money Shot": [],
+        "Code Red": []
+      }
+    }
+  ]
+}

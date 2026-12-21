@@ -1,0 +1,122 @@
+{
+  "note": "Rainbow studio albums from MusicBrainz (tools/enrich.cs, artist e3cb4543-210f-499a-b0d1-3882c312dfb9). songs: canonical title -> extra .NET regexes for bootleg spellings (case-insensitive, matched at the start of the title).",
+  "albums": [
+    {
+      "album": "Ritchie Blackmore's Rainbow",
+      "year": 1975,
+      "songs": {
+        "Man on the Silver Mountain": [],
+        "Self Portrait": [],
+        "Black Sheep of the Family": [],
+        "Catch the Rainbow": [],
+        "Snake Charmer": [],
+        "The Temple of the King": [],
+        "If You Don't Like Rock 'n' Roll": [],
+        "Sixteenth Century Greensleeves": [],
+        "Still I'm Sad": []
+      }
+    },
+    {
+      "album": "Rising",
+      "year": 1976,
+      "songs": {
+        "Tarot Woman": [],
+        "Run With the Wolf": [],
+        "Starstruck": [],
+        "Do You Close Your Eyes": [],
+        "Stargazer": [],
+        "A Light in the Black": []
+      }
+    },
+    {
+      "album": "Long Live Rock 'n' Roll",
+      "year": 1978,
+      "songs": {
+        "Long Live Rock 'n' Roll": [],
+        "Lady of the Lake": [],
+        "L.A. Connection": [],
+        "Gates of Babylon": [],
+        "Kill the King": [],
+        "The Shed": [],
+        "Sensitive to Light": [],
+        "Rainbow Eyes": []
+      }
+    },
+    {
+      "album": "Down to Earth",
+      "year": 1979,
+      "songs": {
+        "All Night Long": [],
+        "Eyes of the World": [],
+        "No Time to Lose": [],
+        "Makin' Love": [],
+        "Since You Been Gone": [],
+        "Love's No Friend": [],
+        "Danger Zone": [],
+        "Lost in Hollywood": []
+      }
+    },
+    {
+      "album": "Difficult to Cure",
+      "year": 1981,
+      "songs": {
+        "I Surrender": [],
+        "Spotlight Kid": [],
+        "No Release": [],
+        "Magic": [],
+        "Vielleicht das nächste Mal": [],
+        "Can't Happen Here": [],
+        "Freedom Fighter": [],
+        "Midtown Tunnel Vision": [],
+        "Difficult to Cure": []
+      }
+    },
+    {
+      "album": "Straight Between the Eyes",
+      "year": 1982,
+      "songs": {
+        "Death Alley Driver": [],
+        "Stone Cold": [],
+        "Bring on the Night": [],
+        "Tite Squeeze": [],
+        "Tearin' Out My Heart": [],
+        "Power": [],
+        "MISS Mistreated": [],
+        "Rock Fever": [],
+        "Eyes of Fire": []
+      }
+    },
+    {
+      "album": "Bent Out of Shape",
+      "year": 1983,
+      "songs": {
+        "Stranded": [],
+        "Can't Let You Go": [],
+        "Fool for the Night": [],
+        "Fire Dance": [],
+        "Anybody There": [],
+        "Desperate Heart": [],
+        "Street of Dreams": [],
+        "Drinking With the Devil": [],
+        "Snowman": [],
+        "Make Your Move": []
+      }
+    },
+    {
+      "album": "Stranger in Us All",
+      "year": 1995,
+      "songs": {
+        "Wolf to the Moon": [],
+        "Cold Hearted Woman": [],
+        "Hunting Humans": [],
+        "Stand and Fight": [],
+        "Ariel": [],
+        "Too Late for Tears": [],
+        "Black Masquerade": [],
+        "Silence": [],
+        "Hall of the Mountain King": [],
+        "Emotional Crime": []
+      }
+    }
+  ]
+}

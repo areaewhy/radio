@@ -60,17 +60,21 @@ python playlist.py shuffle acdc.json                                           #
 Playlist format: see `playlist.example.json` (`url` required; `title`, `artist`, `album`, `tags`
 optional). Order = play order.
 
-**Tags** (for mix stations): tag a playlist from a band's rules file before pushing it:
+**Enrich** (tags, for mix stations): scrape -> enrich -> push. Tags each song with the studio album
+it came from, in place; rerun after every scrape:
 
 ```sh
-dotnet run tools/tag.cs -- genesis.json tags/genesis.json   # in place; rerun after every scrape
+dotnet run tools/enrich.cs -- rush.json Rush
+dotnet run tools/enrich.cs -- roger-waters.json "Roger Waters" "Pink Floyd"   # covers: list more bands
 ```
 
-`tags/<band>.json` lists studio albums (name, year) and their songs, each with optional extra
-regexes for bootleg spellings. A track whose title is one of those songs gets `song:<slug>`,
-`album:<slug>`, `album-year:<year>` (e.g. `song:firth-of-fifth`, `album:selling-england-by-the-pound`,
-`album-year:1973`); other tags on the track are kept. The tool prints the most common untagged
-titles, to grow the alias lists. Matching rules: top of `tools/tag.cs`.
+Each band's rules are `tags/<band>.json`: studio albums (name, year) and their songs, each with
+optional extra regexes for bootleg spellings. A missing file is built from
+[MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) (studio albums only, earliest release);
+an existing one is kept, so add aliases there by hand. A track whose title is one of those songs gets
+`song:<slug>`, `album:<slug>`, `album-year:<year>` (e.g. `song:firth-of-fifth`,
+`album:selling-england-by-the-pound`, `album-year:1973`); other tags on the track are kept. The tool
+prints the most common untagged titles, to grow the alias lists. Matching rules: top of `tools/enrich.cs`.
 
 ## Player page
 

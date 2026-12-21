@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace Radio.Api;
 
-/// <summary>Tags: optional labels set when the playlist is built (tools/tag.cs), e.g.
+/// <summary>Tags: optional labels set when the playlist is built (tools/enrich.cs), e.g.
 /// "song:firth-of-fifth", "album:foxtrot"; mix stations can filter on them.</summary>
 public sealed record Track(string Url, string? Title = null, string? Artist = null, string? Album = null,
     List<string>? Tags = null);

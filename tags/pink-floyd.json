@@ -1,0 +1,252 @@
+{
+  "note": "Pink Floyd studio albums from MusicBrainz (tools/enrich.cs, artist 83d91898-7763-47d7-b03b-b92132375c47). songs: canonical title -> extra .NET regexes for bootleg spellings (case-insensitive, matched at the start of the title).",
+  "albums": [
+    {
+      "album": "The Piper at the Gates of Dawn",
+      "year": 1967,
+      "songs": {
+        "Astronomy Dominé": [],
+        "Lucifer Sam": [],
+        "Matilda Mother": [],
+        "Flaming": [],
+        "Pow R. Toc H": [],
+        "Take Up Thy Stethoscope and Walk": [],
+        "Interstellar Overdrive": [],
+        "The Gnome": [],
+        "Chapter 24": [],
+        "The Scarecrow": [],
+        "Bike": []
+      }
+    },
+    {
+      "album": "A Saucerful of Secrets",
+      "year": 1968,
+      "songs": {
+        "Let There Be More Light": [],
+        "Remember a Day": [],
+        "Set the Controls for the Heart of the Sun": [],
+        "Corporal Clegg": [],
+        "A Saucerful of Secrets": [],
+        "See-Saw": [],
+        "Jugband Blues": []
+      }
+    },
+    {
+      "album": "More",
+      "year": 1969,
+      "songs": {
+        "Cirrus Minor": [],
+        "The Nile Song": [],
+        "Crying Song": [],
+        "Up the Khyber": [],
+        "Green Is the Colour": [],
+        "Cymbaline": [],
+        "Party Sequence": [],
+        "Main Theme": [],
+        "Ibiza Bar": [],
+        "More Blues": [],
+        "Quicksilver": [],
+        "A Spanish Piece": [],
+        "Dramatic Theme": []
+      }
+    },
+    {
+      "album": "Ummagumma",
+      "year": 1969,
+      "songs": {
+        "Astronomy Domine": [],
+        "Careful With That Axe, Eugene": [],
+        "Sysyphus": [],
+        "Grantchester Meadows": [],
+        "Several Species of Small Furry Animals Gathered Together in a Cave and Grooving With a Pict": [],
+        "The Narrow Way": [],
+        "The Grand Vizier's Garden Party": []
+      }
+    },
+    {
+      "album": "Atom Heart Mother",
+      "year": 1970,
+      "songs": {
+        "Atom Heart Mother": [],
+        "b) Breast Milky": [],
+        "c) Mother Fore": [],
+        "d) Funky Dung": [],
+        "e) Mind Your Throats Please": [],
+        "f) Remergence": [],
+        "If": [],
+        "Summer '68": [],
+        "Fat Old Sun": [],
+        "Alan's Psychedelic Breakfast": [],
+        "b) Sunny Side Up": [],
+        "c) Morning Glory": []
+      }
+    },
+    {
+      "album": "Meddle",
+      "year": 1971,
+      "songs": {
+        "One of These Days": [],
+        "A Pillow of Winds": [],
+        "Fearless": [],
+        "San Tropez": [],
+        "Seamus": [],
+        "Echoes": []
+      }
+    },
+    {
+      "album": "Obscured by Clouds",
+      "year": 1972,
+      "songs": {
+        "Obscured by Clouds": [],
+        "When You're In": [],
+        "Burning Bridges": [],
+        "The Gold It's in The…": [],
+        "Wot's… Uh the Deal": [],
+        "Mudmen": [],
+        "Childhood's End": [],
+        "Free Four": [],
+        "Stay": [],
+        "Absolutely Curtains": []
+      }
+    },
+    {
+      "album": "The Dark Side of the Moon",
+      "year": 1973,
+      "songs": {
+        "Speak to Me": [],
+        "Breathe": [],
+        "On the Run": [],
+        "Time": [],
+        "The Great Gig in the Sky": [],
+        "Money": [],
+        "Us and Them": [],
+        "Any Colour You Like": [],
+        "Brain Damage": [],
+        "Eclipse": []
+      }
+    },
+    {
+      "album": "Wish You Were Here",
+      "year": 1975,
+      "songs": {
+        "Shine On You Crazy Diamond": [],
+        "Welcome to the Machine": [],
+        "Have a Cigar": [],
+        "Wish You Were Here": []
+      }
+    },
+    {
+      "album": "Animals",
+      "year": 1977,
+      "songs": {
+        "Pigs on the Wing": [],
+        "Dogs": [],
+        "Pigs": [],
+        "Sheep": []
+      }
+    },
+    {
+      "album": "The Wall",
+      "year": 1979,
+      "songs": {
+        "In the Flesh": [],
+        "The Thin Ice": [],
+        "Another Brick in the Wall": [],
+        "The Happiest Days of Our Lives": [],
+        "Mother": [],
+        "Goodbye Blue Sky": [],
+        "Empty Spaces": [],
+        "Young Lust": [],
+        "One of My Turns": [],
+        "Don't Leave Me Now": [],
+        "Goodbye Cruel World": [],
+        "Hey You": [],
+        "Is There Anybody Out There": [],
+        "Nobody Home": [],
+        "Vera": [],
+        "Bring the Boys Back Home": [],
+        "Comfortably Numb": [],
+        "The Show Must Go On": [],
+        "Run Like Hell": [],
+        "Waiting for the Worms": [],
+        "Stop": [],
+        "The Trial": [],
+        "Outside the Wall": []
+      }
+    },
+    {
+      "album": "The Final Cut",
+      "year": 1983,
+      "songs": {
+        "The Post War Dream": [],
+        "Your Possible Pasts": [],
+        "One of the Few": [],
+        "The Hero's Return": [],
+        "The Gunners Dream": [],
+        "Paranoid Eyes": [],
+        "Get Your Filthy Hands Off My Desert": [],
+        "The Fletcher Memorial Home": [],
+        "Southampton Dock": [],
+        "The Final Cut": [],
+        "Not Now John": [],
+        "Two Suns in the Sunset": []
+      }
+    },
+    {
+      "album": "A Momentary Lapse of Reason",
+      "year": 1987,
+      "songs": {
+        "Signs of Life": [],
+        "Learning to Fly": [],
+        "The Dogs of War": [],
+        "One Slip": [],
+        "On the Turning Away": [],
+        "Yet Another Movie": [],
+        "Round and Around": [],
+        "A New Machine": [],
+        "Terminal Frost": [],
+        "Sorrow": []
+      }
+    },
+    {
+      "album": "The Division Bell",
+      "year": 1994,
+      "songs": {
+        "Cluster One": [],
+        "What Do You Want From Me": [],
+        "Poles Apart": [],
+        "Marooned": [],
+        "A Great Day for Freedom": [],
+        "Wearing the Inside Out": [],
+        "Take It Back": [],
+        "Coming Back to Life": [],
+        "Keep Talking": [],
+        "Lost for Words": [],
+        "High Hopes": []
+      }
+    },
+    {
+      "album": "The Endless River",
+      "year": 2014,
+      "songs": {
+        "Things Left Unsaid": [],
+        "It's What We Do": [],
+        "Ebb and Flow": [],
+        "Sum": [],
+        "Skins": [],
+        "Unsung": [],
+        "Anisina": [],
+        "The Lost Art of Conversation": [],
+        "On Noodle Street": [],
+        "Night Light": [],
+        "Allons-y": [],
+        "Autumn '68": [],
+        "Talkin' Hawkin'": [],
+        "Calling": [],
+        "Eyes to Pearls": [],
+        "Surfacing": [],
+        "Louder Than Words": []
+      }
+    }
+  ]
+}
