@@ -169,6 +169,22 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
 - Plays and votes count toward the source station; the mix keeps no stats. Combining `mix` with
   `tracks`, `live`, `broadcast` or `fallback` is rejected, as is a bad regex or `years`.
 
+### Visitor stations
+
+Anyone can make a private mix at `/make` (no token): pick artists and, optionally, a year range. The
+station is a hidden mix of the pool (a hidden playlist station, `VISITOR_POOL`, default
+`andymp3-all`) filtered to those exact artist names: visitors never send URLs or regexes. It gets a
+random name (`dusty-fiddle-86`); the player's Share button sends its link.
+
+- Deleted if nobody tunes in within `VISITOR_START_SECONDS` (600) of creation, or
+  `VISITOR_IDLE_SECONDS` (300) after the last listener leaves. A restart gives each one a fresh idle window.
+- Limits: `VISITOR_MAX` (20) alive at once, `VISITOR_PER_IP_HOUR` (3) per client address (Cloudflare's
+  `CF-Connecting-IP`, else the connection's), 1 alive per browser session, 50 artists.
+- No pool station = off (`/make` says so). API: `GET /visitor/artists`, `POST /visitor`
+  `{"session", "artists": [...], "years"?: [min|null, max|null]}` -> 201 `{name}`; 409 `{name}` = this
+  session already has one; 429 = a limit.
+- Mixes can use the same filter: `"artists": ["Rush", "Yes"]` (exact, case-insensitive).
+
 ### Live stations (jellytune)
 
 `"live": true, "start": <i>` in the POST makes a **live** station: hidden from `/` and

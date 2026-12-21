@@ -28,6 +28,8 @@ public sealed class Station
     public bool Broadcast { get; init; }
     /// <summary>Off the public list and out of mixes that don't name it (POST "hidden": true).</summary>
     public bool Hidden { get; set; }
+    /// <summary>Set = made by a visitor (POST /visitor): deleted when nobody listens (Visitors.cs).</summary>
+    public VisitorInfo? Visitor { get; set; }
     /// <summary>Read-ahead cursor: the next track to hand to the engine (saved in .pos).</summary>
     public int Pos { get; set; }
     /// <summary>Index of the track that last actually started playing, -1 = unknown (saved in
@@ -108,13 +110,15 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             if (f.EndsWith(".stats.json", StringComparison.Ordinal)) continue;
             try
             {
-                var p = ParsePost(File.ReadAllText(f));
+                var text = File.ReadAllText(f);
+                var p = ParsePost(text);
                 var s = new Station
                 {
                     Name = p.Name, Live = p.Live, Broadcast = p.Broadcast, Hidden = p.Hidden,
                     Color = ColorRx().IsMatch(p.Color) ? p.Color : RandomColor(),
                     Tracks = p.Tracks, Fallback = p.Fallback ?? [],
                     Mix = p.Mix is null ? null : new MixState(p.Mix),
+                    Visitor = ReadVisitor(text),
                     Pos = ReadInt(FilePath(p.Name, ".pos")),
                     Playing = File.Exists(FilePath(p.Name, ".playing")) ? ReadInt(FilePath(p.Name, ".playing")) : -1,
                 };
@@ -162,8 +166,9 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         mix = s.Mix is { Spec: var m } ? new
         {
             stations = m.Stations, years = m.MinYear is null && m.MaxYear is null ? null : new int?[] { m.MinYear, m.MaxYear },
-            artist = m.Artist, album = m.Album, title = m.Title, tags = m.Tags,
+            artist = m.Artist, album = m.Album, title = m.Title, tags = m.Tags, artists = m.Artists,
         } : null,
+        visitor = s.Visitor,
     }, FileJson));
 
     void SetPlaying(Station s, int i)
@@ -249,7 +254,15 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             hi = Year(y[1]);
             if (lo > hi) throw new FormatException("mix.years: min is after max");
         }
-        var spec = new MixSpec(names, lo, hi, Str(m, "artist"), Str(m, "album"), Str(m, "title"), Tags(m, "mix.tags"));
+        List<string>? artists = null;
+        if (Has(m, "artists"))
+        {
+            var a = m.GetProperty("artists");
+            if (a.ValueKind != JsonValueKind.Array || a.EnumerateArray().Any(e => e.ValueKind != JsonValueKind.String))
+                throw new FormatException("mix.artists must be an array of artist names");
+            artists = [.. a.EnumerateArray().Select(e => e.GetString()!.Trim()).Where(e => e != "")];
+        }
+        var spec = new MixSpec(names, lo, hi, Str(m, "artist"), Str(m, "album"), Str(m, "title"), Tags(m, "mix.tags"), artists);
         try { MixState.Validate(spec); }
         catch (ArgumentException e) { throw new FormatException("mix has a bad regex: " + e.Message); }
         return spec;
@@ -502,6 +515,14 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     int MixMatchCount(Station mix)
     {
         var srcs = MixSources(mix).ToList();
+        if (mix.Visitor is not null)   // 246k-track pool, polled by every listener: count once per pool change
+        {
+            var sig = srcs.Sum(x => x.Tracks.Count);
+            if (mix.Mix!.CountCache is { } c && c.Sig == sig) return c.Count;
+            var n = srcs.Sum(src => MixCandidates(mix.Mix, src).Count());
+            mix.Mix.CountCache = (sig, n);
+            return n;
+        }
         return srcs.Count == 1 ? MixCandidates(mix.Mix!, srcs[0]).Count()
             : srcs.SelectMany(src => MixCandidates(mix.Mix!, src)).Select(t => MixState.Key(t.Url)).Distinct().Count();
     }

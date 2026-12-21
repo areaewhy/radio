@@ -155,6 +155,7 @@ function StationList() {
   const mixes = (stations || []).filter(s => s.mix), plain = (stations || []).filter(s => !s.mix);
   return html`<main class="list">
     <h1>Radio</h1>
+    <p class="makeit"><${Link} href="/make">Make your own station →<//></p>
     ${busy.length > 0 && html`<section id="live">
       <h2><span class="pulse"></span>Listening now</h2>
       <ul>${busy.map(s => html`<${Card} key=${s.name} s=${s} busy />`)}</ul>
@@ -170,6 +171,75 @@ function StationList() {
         : html`<li class="empty">No stations yet.</li>`}</ul>
     </section>
   </main>`;
+}
+
+// ---- make a station (visitor stations: a hidden mix of the artists you pick) -------------------
+function Builder() {
+  const [artists, setArtists] = useState(null);
+  const [q, setQ] = useState('');
+  const [picked, setPicked] = useState([]);
+  const [from, setFrom] = useState(''), [to, setTo] = useState('');
+  const [busy, setBusy] = useState(false), [err, setErr] = useState(''), [mine, setMine] = useState('');
+  useEffect(() => {
+    fetch('/visitor/artists', { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
+      .then(l => setArtists(l || [])).catch(() => setArtists([]));
+  }, []);
+  const toggle = n => setPicked(p => p.includes(n) ? p.filter(x => x !== n) : [...p, n]);
+  const shown = (artists || []).filter(a => a.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const tracks = (artists || []).filter(a => picked.includes(a.name)).reduce((n, a) => n + a.tracks, 0);
+  async function create(e) {
+    e.preventDefault();
+    setBusy(true); setErr(''); setMine('');
+    const body = { session: sid, artists: picked };
+    if (from || to) body.years = [from ? +from : null, to ? +to : null];
+    try {
+      const r = await fetch('/visitor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const d = await r.json();
+      if (r.status === 201) return go('/listen/' + encodeURIComponent(d.name));
+      if (r.status === 409) setMine(d.name);
+      setErr(d.message || 'Something went wrong');
+    } catch { setErr('Something went wrong'); }
+    finally { setBusy(false); }
+  }
+  return html`<main class="list builder">
+    <${Link} class="back" href="/">← all stations<//>
+    <h1>Make a station</h1>
+    <p class="intro">Pick artists; your station plays a random mix of their shows. It's private: share the
+      link to let someone listen. It goes away when nobody has listened for a few minutes.</p>
+    ${artists === null ? html`<p class="empty">Loading…</p>`
+    : !artists.length ? html`<p class="empty">Making stations is off right now.</p>`
+    : html`<form onSubmit=${create}>
+      <input type="search" placeholder="Find an artist" aria-label="Find an artist" value=${q} onInput=${e => setQ(e.target.value)} />
+      ${picked.length > 0 && html`<div class="chips">${picked.map(n => html`<button type="button" class="chip"
+        aria-label=${'Remove ' + n} onClick=${() => toggle(n)}>${n} ×</button>`)}</div>`}
+      <ul class="artists">${shown.map(a => html`<li><label>
+        <input type="checkbox" checked=${picked.includes(a.name)} onChange=${() => toggle(a.name)} />
+        <span>${a.name}</span><span class="n">${a.tracks.toLocaleString()}</span></label></li>`)}</ul>
+      <div class="years">
+        <label>From year <input type="number" min="1900" max="2100" placeholder="any" value=${from} onInput=${e => setFrom(e.target.value)} /></label>
+        <label>To year <input type="number" min="1900" max="2100" placeholder="any" value=${to} onInput=${e => setTo(e.target.value)} /></label>
+      </div>
+      <button type="submit" class="tune" disabled=${busy || !picked.length}>
+        ${busy ? 'Making…' : !picked.length ? 'Pick an artist' : from || to ? 'Make station' : `Make station (${tracks.toLocaleString()} tracks)`}</button>
+      ${err && html`<p class="err" role="alert">${err}${mine && html` <${Link} href=${'/listen/' + encodeURIComponent(mine)}>Go to ${mine}<//>`}</p>`}
+    </form>`}
+  </main>`;
+}
+
+// Share: the system share sheet where there is one (phones), else copy the link.
+function Share({ name }) {
+  const [msg, setMsg] = useState('');
+  const url = location.origin + '/listen/' + encodeURIComponent(name);
+  async function share() {
+    try {
+      if (navigator.share) return await navigator.share({ title: name, url });
+      await navigator.clipboard.writeText(url);
+      setMsg('Link copied');
+    } catch (e) { if (e?.name !== 'AbortError') setMsg(url); }
+    setTimeout(() => setMsg(''), 4000);
+  }
+  return html`<p class="share"><button type="button" onClick=${share}>Share</button>
+    <span aria-live="polite">${msg}</span></p>`;
 }
 
 // ---- full player ---------------------------------------------------------------------------
@@ -236,6 +306,7 @@ function Player({ name }) {
     <p class="history">${m?.can_skip && m.plays ? `played ${m.plays}× · skipped ${m.skips || 0}×` : ''}</p>
     <input type="range" min="0" max="1" step="0.05" value=${vol} aria-label="Volume"
       onInput=${e => { setVol(+e.target.value); engine.setVolume(+e.target.value); }} />
+    <${Share} name=${name} />
     <${AutoSkipped} name=${name} track=${m?.track} />
   </main>`;
 }
@@ -278,7 +349,7 @@ function App() {
   useEffect(() => { document.body.classList.toggle('has-mini', !!mini); }, [mini]);
   useEffect(() => { if (!tuned) document.title = viewed || 'Radio'; }, [tuned, viewed]);
   return html`
-    ${viewed ? html`<${Player} key=${viewed} name=${viewed} />` : html`<${StationList} />`}
+    ${viewed ? html`<${Player} key=${viewed} name=${viewed} />` : path === '/make' ? html`<${Builder} />` : html`<${StationList} />`}
     ${tuned && html`<${TunedInfo} name=${tuned} path=${path} />`}
     ${mini && html`<${MiniBar} name=${tuned} />`}`;
 }

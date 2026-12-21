@@ -28,6 +28,8 @@ public sealed class HttpTests : IDisposable
             // TestServer connections report local port 0.
             b.UseSetting("INTERNAL_PORT", internalPort.ToString());
             b.UseSetting("ENGINE_LOOPBACK", engineLoopback);
+            b.UseSetting("VISITOR_POOL", "pool");
+            b.UseSetting("VISITOR_PER_IP_HOUR", "1");
             b.ConfigureTestServices(s =>
             {
                 s.AddSingleton<IAudio>(audio);
@@ -52,6 +54,31 @@ public sealed class HttpTests : IDisposable
     }
 
     const string Rock = """{"name":"rock","tracks":[{"url":"https://x/a.mp3","title":"A","artist":"Band"}]}""";
+
+    static HttpRequestMessage PostVisitor(string session, string cfIp) =>
+        new(HttpMethod.Post, "/visitor")
+        {
+            Content = new StringContent($$"""{"session":"{{session}}","artists":["Band"]}""", Encoding.UTF8, "application/json"),
+            Headers = { { "cf-connecting-ip", cfIp } },
+        };
+
+    [Fact]
+    public async Task Visitor_station_needs_no_token_and_is_limited_per_client_ip()
+    {
+        var c = Client();
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await c.GetAsync("/visitor/artists")).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await c.SendAsync(PostPlaylist("""{"name":"pool","hidden":true,"tracks":[{"url":"https://x/a.mp3","title":"A","artist":"Band"}]}"""))).StatusCode);
+        Assert.Contains("\"name\":\"Band\"", await c.GetStringAsync("/visitor/artists"));
+
+        var r = await c.SendAsync(PostVisitor("session-0001", "203.0.113.1"));
+        Assert.Equal(HttpStatusCode.Created, r.StatusCode);
+        var name = JsonDocument.Parse(await r.Content.ReadAsStringAsync()).RootElement.GetProperty("name").GetString()!;
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/nowplaying/" + name)).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await c.SendAsync(PostVisitor("session-0002", "203.0.113.1"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await c.SendAsync(PostVisitor("session-0003", "203.0.113.2"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/visitor", new StringContent("{}", Encoding.UTF8, "application/json"))).StatusCode);
+        Assert.Contains("<div id=\"app\">", await c.GetStringAsync("/make"));
+    }
 
     [Fact]
     public async Task Playlist_changes_need_the_token()

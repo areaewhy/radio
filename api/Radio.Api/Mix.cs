@@ -4,10 +4,11 @@ namespace Radio.Api;
 
 /// <summary>A mix station's filter. It owns no tracks: every Next() picks from the other
 /// stations' current lists. Stations null/empty = all eligible; years inclusive, either end open.
-/// Tags null/empty = no tag filter, else a track needs at least one of them.</summary>
+/// Tags null/empty = no tag filter, else a track needs at least one of them. Artists null/empty =
+/// any, else the track's artist is one of them (exact, case-insensitive; no regex).</summary>
 public sealed record MixSpec(
     List<string>? Stations, int? MinYear, int? MaxYear, string? Artist, string? Album, string? Title,
-    List<string>? Tags = null);
+    List<string>? Tags = null, List<string>? Artists = null);
 
 public static partial class MixYear
 {
@@ -37,7 +38,9 @@ public sealed class MixState
 
     public MixSpec Spec { get; private set; }
     Regex? artist, album, title;
-    HashSet<string>? tags;
+    HashSet<string>? tags, artists;
+    /// <summary>Track count cached against the sources' total size (visitor mixes).</summary>
+    public (int Sig, int Count)? CountCache { get; set; }
     readonly Queue<string> recent = new();
     readonly Dictionary<string, string> sourceOf = [];   // url -> source station name
     public string LastSource { get; set; } = "";
@@ -56,6 +59,8 @@ public sealed class MixState
     {
         artist = Rx(Spec.Artist); album = Rx(Spec.Album); title = Rx(Spec.Title);
         tags = Spec.Tags is { Count: > 0 } l ? new(l, StringComparer.OrdinalIgnoreCase) : null;
+        artists = Spec.Artists is { Count: > 0 } a ? new(a, StringComparer.OrdinalIgnoreCase) : null;
+        CountCache = null;
     }
 
     public void Set(MixSpec spec) { Spec = spec; Compile(); }
@@ -70,6 +75,7 @@ public sealed class MixState
     public bool Matches(Track t)
     {
         if (tags is not null && (t.Tags is null || !t.Tags.Any(tags.Contains))) return false;
+        if (artists is not null && !artists.Contains(t.Artist ?? "")) return false;
         if (!Is(artist, t.Artist) || !Is(album, t.Album) || !Is(title, t.Title)) return false;
         if (Spec.MinYear is null && Spec.MaxYear is null) return true;
         var y = MixYear.FromAlbum(t.Album);

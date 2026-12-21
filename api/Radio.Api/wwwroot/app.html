@@ -52,6 +52,37 @@
     #all .card { padding: .65rem 1rem; }
   }
 
+  .makeit { margin: -1.25rem 0 2rem; }
+  .makeit a { color: #8AFB17; text-decoration: none; font-weight: 600; }
+
+  /* ---- make a station ---- */
+  .builder { max-width: 40rem; position: relative; padding-top: 3.5rem; }
+  .builder a.back { position: absolute; top: 1rem; left: 1.25rem; color: inherit; opacity: .6; text-decoration: none; }
+  .builder .intro { opacity: .7; margin: -1rem 0 1.5rem; line-height: 1.45; }
+  .builder input[type=search], .builder input[type=number] { font: inherit; color: inherit; background: #161616;
+    border: 1px solid #333; border-radius: 10px; padding: .6rem .8rem; box-sizing: border-box; }
+  .builder input[type=search] { width: 100%; }
+  .chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .75rem 0 0; }
+  .chip { border: none; border-radius: 99px; padding: .3rem .8rem; background: #8AFB17; color: #0b0b0b; font-size: .85rem; }
+  .builder ul.artists { display: block; max-height: 22rem; overflow-y: auto; margin: .75rem 0 1.25rem;
+    border: 1px solid #222; border-radius: 12px; padding: .25rem 0; }
+  .artists label { display: flex; align-items: center; gap: .7rem; padding: .45rem .9rem; cursor: pointer; }
+  .artists label:hover { background: #161616; }
+  .artists input { accent-color: #8AFB17; width: 1.1rem; height: 1.1rem; }
+  .artists span:first-of-type { flex: 1; }
+  .artists .n { opacity: .45; font-size: .8rem; font-variant-numeric: tabular-nums; }
+  .years { display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+  .years label { display: flex; flex-direction: column; gap: .3rem; font-size: .8rem; opacity: .8; }
+  .years input { width: 8rem; }
+  .builder .tune { --c: #8AFB17; }
+  .builder .tune:disabled { opacity: .4; cursor: default; }
+  .err { color: #ff5e5b; margin-top: 1rem; }
+  .err a { color: inherit; }
+  .share { margin: 1.25rem 0 0; font-size: .85rem; }
+  .share button { background: none; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); color: var(--c);
+                  border-radius: 99px; padding: .3rem 1rem; }
+  .share span { display: block; margin-top: .4rem; opacity: .7; overflow-wrap: anywhere; min-height: 1em; }
+
   /* ---- full player ---- */
   main.player { min-height: 100vh; box-sizing: border-box; padding: 4rem 1.5rem 3rem; text-align: center;
                 display: flex; flex-direction: column; align-items: center; justify-content: center;

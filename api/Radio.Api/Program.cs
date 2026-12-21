@@ -20,6 +20,11 @@ builder.Services.AddSingleton(sp =>
     var dir = sp.GetRequiredService<IConfiguration>()["DATA_DIR"] ?? "/data/stations";
     var s = new StationStore(dir, sp.GetRequiredService<IAudio>(), sp.GetRequiredService<ILogger<StationStore>>());
     s.Load();
+    var c = sp.GetRequiredService<IConfiguration>();
+    var d = new VisitorRules();
+    s.Visitors = new VisitorRules(c["VISITOR_POOL"] ?? d.Pool, c.GetValue("VISITOR_MAX", d.MaxAlive),
+        c.GetValue("VISITOR_PER_IP_HOUR", d.PerIpPerHour), d.MaxArtists,
+        c.GetValue("VISITOR_START_SECONDS", d.StartSeconds), c.GetValue("VISITOR_IDLE_SECONDS", d.IdleSeconds));
     return s;
 });
 builder.Services.AddHostedService<Reconciler>();
@@ -81,6 +86,7 @@ IResult Page(string file) => Results.File(Path.Combine(www, file), "text/html; c
 app.UseStaticFiles();
 app.MapGet("/", () => Page("app.html"));
 app.MapGet("/listen/{name}", (string name) => Page("app.html"));
+app.MapGet("/make", () => Page("app.html"));
 // Sender page for a broadcast station; the token is entered in the page, not here.
 app.MapGet("/broadcast/{name}", (string name) => Page("broadcast.html"));
 
@@ -105,6 +111,31 @@ app.MapPost("/vote/{name}", async (string name, HttpRequest req, StationStore st
 // Recordings this station now always passes over (3+ plays, skipped on most).
 app.MapGet("/autoskipped/{name}", async (string name, StationStore store) =>
     await store.AutoSkipped(name) is { } l ? Json(l) : Message(404, "no such station"));
+
+// ---- visitor stations (no token; Visitors.cs) ----------------------------------------
+// The caller's address: Cloudflare's header when it came through Cloudflare (the connection is
+// then cloudflared or the proxy), else the connection's.
+static string ClientIp(HttpContext ctx) =>
+    ctx.Request.Headers["cf-connecting-ip"].FirstOrDefault() is { Length: > 0 } cf ? cf
+    : ctx.Connection.RemoteIpAddress?.ToString() ?? "";
+
+// GET /visitor/artists: [{name, tracks}] a visitor can pick from; 503 = visitor stations are off.
+app.MapGet("/visitor/artists", async (StationStore store) =>
+    await store.VisitorArtists() is { } l ? Json(l) : Message(503, "visitor stations are off"));
+
+// POST /visitor  {"session", "artists": [...], "years"?: [min|null, max|null]}
+// -> 201 {name, message}: a hidden mix, deleted when nobody listens; 409 {name}: you already have one.
+app.MapPost("/visitor", async (HttpContext ctx, StationStore store) =>
+{
+    var buf = new char[16 * 1024];
+    var len = await new StreamReader(ctx.Request.Body).ReadBlockAsync(buf);
+    if (len == buf.Length) return Message(413, "request too large");
+    VisitorPost p;
+    try { p = StationStore.ParseVisitor(new string(buf, 0, len)); }
+    catch (FormatException e) { return Message(400, e.Message); }
+    var r = await store.CreateVisitor(p, ClientIp(ctx));
+    return Json(new { message = r.Message, name = r.Name }, r.Code);
+});
 
 // POST /playlist  Authorization: Bearer <token>
 // {"name": "acdc", "color"?: "#8AFB17", "tracks": [...]}; a bare array = station "main".
