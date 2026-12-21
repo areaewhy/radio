@@ -38,11 +38,12 @@ public sealed record AudioStatus(
 }
 
 /// <summary>Body of POST /playlist (a bare array means the station "main"). Position (seconds
-/// into the start song) and Playing: a live station's client clock (see Sync).</summary>
+/// into the start song) and Playing: a live station's client clock (see Sync). Hidden: kept off
+/// /stations and out of mixes that don't name it (a source for one mix only).</summary>
 public sealed record PlaylistPost(
     string Name, string Color, List<Track> Tracks, bool Live, int Start,
     List<Track>? Fallback, bool Broadcast, MixSpec? Mix = null,
-    double? Position = null, bool? Playing = null);
+    double? Position = null, bool? Playing = null, bool Hidden = false);
 
 /// <summary>POST /playlist/name/sync: where the live client is now. Url (optional) = the start
 /// song's url, so a queue that differs from the client's is noticed.</summary>

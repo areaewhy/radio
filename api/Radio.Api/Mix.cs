@@ -76,12 +76,26 @@ public sealed class MixState
         return y is { } v && (Spec.MinYear is not { } lo || v >= lo) && (Spec.MaxYear is not { } hi || v <= hi);
     }
 
-    public bool IsRecent(string url) => sourceOf.ContainsKey(url);
+    /// <summary>Same recording, whatever the spelling: "https://www.a.com/x%20y.mp3" and
+    /// "http://a.com/x y.mp3" share a key (scheme and "www." dropped, host lowercased, unescaped).</summary>
+    public static string Key(string url)
+    {
+        var i = url.IndexOf("://", StringComparison.Ordinal);
+        var rest = i < 0 ? url : url[(i + 3)..];
+        var slash = rest.IndexOf('/');
+        var host = (slash < 0 ? rest : rest[..slash]).ToLowerInvariant();
+        if (host.StartsWith("www.", StringComparison.Ordinal)) host = host[4..];
+        var path = slash < 0 ? "" : rest[slash..];
+        return host + Uri.UnescapeDataString(path);
+    }
 
-    public string? SourceOf(string url) => sourceOf.GetValueOrDefault(url);
+    public bool IsRecent(string url) => sourceOf.ContainsKey(Key(url));
+
+    public string? SourceOf(string url) => sourceOf.GetValueOrDefault(Key(url));
 
     public void Remember(string url, string source)
     {
+        url = Key(url);
         recent.Enqueue(url);
         sourceOf[url] = source;
         LastSource = source;

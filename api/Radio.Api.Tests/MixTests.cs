@@ -350,6 +350,56 @@ public sealed class MixTests : IDisposable
     }
 
     [Fact]
+    public async Task Hidden_station_is_unlisted_and_only_in_mixes_that_name_it()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1")));
+        await s.Upsert(Src("pool", T("p1")) with { Hidden = true });
+        await s.Upsert(Mix("everything"));
+        await s.Upsert(Mix("only", Spec(["pool"])));
+
+        var list = JsonSerializer.Serialize(await s.List(null), Json.Options);
+        Assert.DoesNotContain("\"name\":\"pool\"", list);
+        Assert.Contains("\"name\":\"only\"", list);
+        Assert.Equal(["a1"], (await Draw(s, "everything", 10)).Distinct());
+        Assert.Equal(["p1"], (await Draw(s, "only", 3)).Distinct());
+        Assert.Contains("\"hidden\":true", JsonSerializer.Serialize(await s.Info("pool", null), Json.Options));
+
+        var s2 = NewStore();   // survives save and load
+        Assert.DoesNotContain("\"name\":\"pool\"", JsonSerializer.Serialize(await s2.List(null), Json.Options));
+        Assert.Equal(["p1"], (await Draw(s2, "only", 2)).Distinct());
+
+        await s2.Upsert(Src("pool", T("p1")));   // same name overwrites: listed again
+        Assert.Contains("\"name\":\"pool\"", JsonSerializer.Serialize(await s2.List(null), Json.Options));
+    }
+
+    [Fact]
+    public void ParsePost_reads_hidden()
+    {
+        Assert.True(StationStore.ParsePost("""{"name":"p","hidden":true,"tracks":[{"url":"https://x/1.mp3"}]}""").Hidden);
+        Assert.False(StationStore.ParsePost("""{"name":"p","tracks":[{"url":"https://x/1.mp3"}]}""").Hidden);
+    }
+
+    [Theory]
+    [InlineData("https://www.Andy.com/A/x%20y.mp3", "andy.com/A/x y.mp3")]
+    [InlineData("http://andy.com/A/x y.mp3", "andy.com/A/x y.mp3")]
+    [InlineData("https://andy.com/A/Rock%20%26%20Roll.mp3", "andy.com/A/Rock & Roll.mp3")]
+    public void Key_ignores_scheme_www_and_escaping(string url, string key) => Assert.Equal(key, MixState.Key(url));
+
+    [Fact]
+    public async Task Same_recording_on_two_sources_is_one_track()
+    {
+        var s = NewStore();
+        Assert.Equal(201, (await s.Upsert(Src("a", new Track("https://www.x.com/A/one%20%26%20song.mp3", "one"), new Track("https://x.com/A/two.mp3", "two")))).Code);
+        Assert.Equal(201, (await s.Upsert(Src("b", new Track("http://x.com/A/one%20&%20song.mp3", "one"), new Track("https://x.com/B/three.mp3", "three")))).Code);
+        await s.Upsert(Mix("m1"));
+
+        Assert.Contains("\"tracks\":3", JsonSerializer.Serialize(await s.Info("m1", null), Json.Options));
+        var got = await Draw(s, "m1", 3);   // all three, "one" only once
+        Assert.Equal(["one", "three", "two"], got.Order());
+    }
+
+    [Fact]
     public async Task Cannot_turn_a_playlist_into_a_mix_or_back()
     {
         var s = NewStore();

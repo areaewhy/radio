@@ -26,6 +26,8 @@ public sealed class Station
     public bool Live { get; init; }
     public List<Track> Fallback { get; set; } = [];
     public bool Broadcast { get; init; }
+    /// <summary>Off the public list and out of mixes that don't name it (POST "hidden": true).</summary>
+    public bool Hidden { get; set; }
     /// <summary>Read-ahead cursor: the next track to hand to the engine (saved in .pos).</summary>
     public int Pos { get; set; }
     /// <summary>Index of the track that last actually started playing, -1 = unknown (saved in
@@ -109,7 +111,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                 var p = ParsePost(File.ReadAllText(f));
                 var s = new Station
                 {
-                    Name = p.Name, Live = p.Live, Broadcast = p.Broadcast,
+                    Name = p.Name, Live = p.Live, Broadcast = p.Broadcast, Hidden = p.Hidden,
                     Color = ColorRx().IsMatch(p.Color) ? p.Color : RandomColor(),
                     Tracks = p.Tracks, Fallback = p.Fallback ?? [],
                     Mix = p.Mix is null ? null : new MixState(p.Mix),
@@ -156,7 +158,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     void Save(Station s) => WriteFile(FilePath(s.Name, ".json"), JsonSerializer.Serialize(new
     {
         name = s.Name, color = s.Color, tracks = s.Mix is null ? s.Tracks : null, live = s.Live,
-        fallback = s.Mix is null ? s.Fallback : null, broadcast = s.Broadcast,
+        fallback = s.Mix is null ? s.Fallback : null, broadcast = s.Broadcast, hidden = s.Hidden,
         mix = s.Mix is { Spec: var m } ? new
         {
             stations = m.Stations, years = m.MinYear is null && m.MaxYear is null ? null : new int?[] { m.MinYear, m.MaxYear },
@@ -215,7 +217,8 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                 Bool(r, "broadcast"),
                 ParseMix(r),
                 Has(r, "position") ? Seconds(r.GetProperty("position")) : null,
-                Has(r, "playing") ? Bool(r, "playing") : null);
+                Has(r, "playing") ? Bool(r, "playing") : null,
+                Bool(r, "hidden"));
             if (post.Mix is not null && (Has(r, "tracks") || Has(r, "fallback") || Has(r, "start") || post.Live || post.Broadcast))
                 throw new FormatException("a mix station can't have tracks, live, broadcast, start or fallback");
             return post;
@@ -352,7 +355,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         {
             name = s.Name, color = s.Color, tracks = s.Mix is null ? s.Tracks.Count : MixMatchCount(s),
             listeners = a.Listeners, title = a.Now.Title, artist = a.Now.Artist, album = a.Now.Album,
-            hidden = s.Live || s.Broadcast, elapsed = a.Elapsed, duration = a.Duration,
+            hidden = s.Live || s.Broadcast || s.Hidden, elapsed = a.Elapsed, duration = a.Duration,
             broadcast = s.Broadcast, on_air = a.OnAir,
             track = TrackId(a.Now.Url),
             can_skip = !s.Live && !s.Broadcast,
@@ -382,13 +385,13 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     static AudioStatus StatusFor(Station s, IEnumerable<AudioStatus>? all) =>
         all?.FirstOrDefault(a => a.Name == s.Name) ?? AudioStatus.Idle(s.Name, s.Broadcast);
 
-    /// <summary>Public list: live and broadcast stations are secret (reachable only by name).</summary>
+    /// <summary>Public list: live, broadcast and hidden stations are secret (reachable only by name).</summary>
     public async Task<List<object>> List(IEnumerable<AudioStatus>? all)
     {
         await gate.WaitAsync();
         try
         {
-            return [.. stations.Values.Where(s => !s.Live && !s.Broadcast)
+            return [.. stations.Values.Where(s => !s.Live && !s.Broadcast && !s.Hidden)
                 .OrderBy(s => s.Name, StringComparer.Ordinal)
                 .Select(s => InfoOf(s, StatusFor(s, all)))];
         }
@@ -485,18 +488,23 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
 
     // ---- mix stations ------------------------------------------------------------
 
-    /// <summary>Stations a mix may draw from now: named (or all), existing, not live /
+    /// <summary>Stations a mix may draw from now: named (or all but hidden), existing, not live /
     /// broadcast / mix, not the mix itself.</summary>
     IEnumerable<Station> MixSources(Station mix) =>
         stations.Values.Where(x => x != mix && !x.Live && !x.Broadcast && x.Mix is null
-            && (mix.Mix!.Spec.Stations is not { Count: > 0 } names || names.Contains(x.Name)))
+            && (mix.Mix!.Spec.Stations is { Count: > 0 } names ? names.Contains(x.Name) : !x.Hidden))
             .OrderBy(x => x.Name, StringComparer.Ordinal);
 
     static IEnumerable<Track> MixCandidates(MixState m, Station src) =>
         src.Tracks.Where(t => m.Matches(t) && !(src.Stats.GetValueOrDefault(t.Url)?.AutoSkip ?? false));
 
-    int MixMatchCount(Station mix) =>
-        MixSources(mix).Sum(src => MixCandidates(mix.Mix!, src).Count());
+    /// <summary>Unique recordings: the same file on two sources (www. or not, escaped or not) counts once.</summary>
+    int MixMatchCount(Station mix)
+    {
+        var srcs = MixSources(mix).ToList();
+        return srcs.Count == 1 ? MixCandidates(mix.Mix!, srcs[0]).Count()
+            : srcs.SelectMany(src => MixCandidates(mix.Mix!, src)).Select(t => MixState.Key(t.Url)).Distinct().Count();
+    }
 
     /// <summary>The station whose stats a mix's track counts toward; null for non-mix or unknown.</summary>
     Station? StatsOwner(Station s, string url) =>
@@ -689,6 +697,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                 if ((p.Mix is not null) != (s.Mix is not null))
                     return Bad($"{p.Name} is {(s.Mix is not null ? "a mix" : "not a mix")} station");
                 if (p.Color != "") s.Color = p.Color;
+                s.Hidden = p.Hidden;   // same name overwrites: a re-POST without "hidden" lists it again
                 if (s.Mix is not null)
                 {
                     s.Mix.Set(p.Mix!);
@@ -706,7 +715,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             {
                 Name = p.Name, Color = p.Color != "" ? p.Color : RandomColor(),
                 Tracks = p.Tracks, Live = p.Live || p.Broadcast, Broadcast = p.Broadcast,
-                Fallback = p.Fallback ?? [],
+                Hidden = p.Hidden, Fallback = p.Fallback ?? [],
                 Mix = p.Mix is null ? null : new MixState(p.Mix),
             };
             // A new live station starts at the song jellytune is playing now.

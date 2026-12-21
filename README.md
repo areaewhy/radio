@@ -148,8 +148,8 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
     "tags": ["album:foxtrot", "album:trespass"] } }
 ```
 
-- `stations`: optional; omitted or empty = every eligible station. Live, broadcast and other mix
-  stations are never sources; unknown names are ignored.
+- `stations`: optional; omitted or empty = every eligible station but hidden ones. Live, broadcast
+  and other mix stations are never sources; unknown names are ignored.
 - `years`: optional `[min, max]` (inclusive, either may be `null`). The year comes from the album:
   a trailing `-MM-DD-YY` (`London-05-24-75`), else a leading 4-digit year (`1971 Demos`), else a
   leading 2-digit year before a space or `s` (`73 Soundboards`, `70s Demos`; 50+ = 19xx). Albums
@@ -161,7 +161,11 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
   from shows of any year: `{"stations": ["camel","genesis"], "tags": ["album:foxtrot", ...]}`.
 - Each song: a source station is chosen uniformly among those with a match, then a random matching
   track. Recent tracks (last 200) and the previous source are avoided when alternatives exist;
-  tracks a source auto-skipped are excluded.
+  tracks a source auto-skipped are excluded. A file on two sources is one track (URLs compared
+  without scheme, `www.` or escaping), for that check and for the mix's track count.
+- **Hidden source**: push a playlist with `"hidden": true` (`playlist.py push ... --hidden`) to keep it
+  off `/stations` and out of every mix that doesn't name it. Example: `random-andymp3` = a mix of
+  the hidden `andymp3-all`, so `random-everything` stays one pick per band.
 - Plays and votes count toward the source station; the mix keeps no stats. Combining `mix` with
   `tracks`, `live`, `broadcast` or `fallback` is rejected, as is a bad regex or `years`.
 

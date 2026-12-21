@@ -4,6 +4,7 @@
   python playlist.py shuffle [playlist.json]
   python playlist.py push <station-url> [playlist.json] --name acdc [--color "#8AFB17"]
   python playlist.py push <station-url> --mix mix.json --name classic
+  python playlist.py push <station-url> pool.json --name pool --hidden   # source for one mix only
   python playlist.py delete <station-url> --name acdc
 
 push sends the file to POST /playlist. Token: RADIO_TOKEN env var, else
@@ -88,7 +89,7 @@ def delete(station, name):
         headers={"Authorization": f"Bearer {token()}", "User-Agent": "playlist-push/1.0"}))
 
 
-def push(station, path, name, color=None, mix=None):
+def push(station, path, name, color=None, mix=None, hidden=False):
     if mix:
         with open(mix, encoding="utf-8") as f:
             payload = {"name": name, "mix": json.load(f)}
@@ -98,6 +99,8 @@ def push(station, path, name, color=None, mix=None):
         payload = {"name": name, "tracks": tracks}
     if color:
         payload["color"] = color
+    if hidden:
+        payload["hidden"] = True
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         station.rstrip("/") + "/playlist", data=body, method="POST",
@@ -121,6 +124,7 @@ def main():
     pu.add_argument("--name", required=True, help="station name: a-z, 0-9, - (same name overwrites)")
     pu.add_argument("--color", help="#RRGGBB accent (default: kept, or random for a new station)")
     pu.add_argument("--mix", metavar="FILE.json", help="push a mix station: FILE holds the mix spec object (no playlist file)")
+    pu.add_argument("--hidden", action="store_true", help="off /stations and out of mixes that don't name it")
     de = sub.add_parser("delete")
     de.add_argument("station")
     de.add_argument("--name", required=True)
@@ -132,7 +136,7 @@ def main():
             random.shuffle(tracks)
         write(tracks, a.out)
     elif a.cmd == "push":
-        push(a.station, a.file, a.name, a.color, a.mix)
+        push(a.station, a.file, a.name, a.color, a.mix, a.hidden)
     elif a.cmd == "delete":
         delete(a.station, a.name)
     else:
