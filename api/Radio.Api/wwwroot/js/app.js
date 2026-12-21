@@ -184,20 +184,27 @@ function Builder() {
   useEffect(() => {
     fetch('/visitor/artists', { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
       .then(l => setArtists(l || [])).catch(() => setArtists([]));
+    // Already have a station: start from its choices; Make becomes Update (same name and link).
+    fetch('/visitor/mine?session=' + encodeURIComponent(sid), { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
+      .then(m => {
+        if (!m) return;
+        setMine(m.name); setPicked(m.artists);
+        setFrom(m.years?.[0] ?? ''); setTo(m.years?.[1] ?? '');
+        if (m.balance != null) setBalance(m.balance);
+      }).catch(() => {});
   }, []);
   const toggle = n => setPicked(p => p.includes(n) ? p.filter(x => x !== n) : [...p, n]);
   const shown = (artists || []).filter(a => a.name.toLowerCase().includes(q.trim().toLowerCase()));
   const tracks = (artists || []).filter(a => picked.includes(a.name)).reduce((n, a) => n + a.tracks, 0);
   async function create(e) {
     e.preventDefault();
-    setBusy(true); setErr(''); setMine('');
+    setBusy(true); setErr('');
     const body = { session: sid, artists: picked, balance };
     if (from || to) body.years = [from ? +from : null, to ? +to : null];
     try {
       const r = await fetch('/visitor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const d = await r.json();
-      if (r.status === 201) return go('/listen/' + encodeURIComponent(d.name));
-      if (r.status === 409) setMine(d.name);
+      if (r.status === 201 || r.status === 200) return go('/listen/' + encodeURIComponent(d.name));
       setErr(d.message || 'Something went wrong');
     } catch { setErr('Something went wrong'); }
     finally { setBusy(false); }
@@ -224,8 +231,11 @@ function Builder() {
         <input type="range" min="0" max="1" step="0.25" value=${balance} onInput=${e => setBalance(+e.target.value)} />
         <span class="ends"><span>More tracks, more plays</span><span>All artists equal</span></span></label>`}
       <button type="submit" class="tune" disabled=${busy || !picked.length}>
-        ${busy ? 'Making…' : !picked.length ? 'Pick an artist' : from || to ? 'Make station' : `Make station (${tracks.toLocaleString()} tracks)`}</button>
-      ${err && html`<p class="err" role="alert">${err}${mine && html` <${Link} href=${'/listen/' + encodeURIComponent(mine)}>Go to ${mine}<//>`}</p>`}
+        ${busy ? (mine ? 'Updating…' : 'Making…') : !picked.length ? 'Pick an artist'
+          : (mine ? `Update ${mine}` : 'Make station') + (from || to ? '' : ` (${tracks.toLocaleString()} tracks)`)}</button>
+      ${mine && html`<p class="mine">Your station: <${Link} href=${'/listen/' + encodeURIComponent(mine)}>${mine}<//>.
+        Updating keeps its name and link.</p>`}
+      ${err && html`<p class="err" role="alert">${err}</p>`}
     </form>`}
   </main>`;
 }

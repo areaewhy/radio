@@ -33,6 +33,7 @@ public sealed record VisitorInfo(DateTimeOffset Created, string Session, string 
 {
     [System.Text.Json.Serialization.JsonIgnore] public bool Heard { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset LastHeard { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset Updated { get; set; }
 }
 
 /// <summary>POST /visitor body: {"session", "artists": [...], "years"?: [min|null, max|null],
@@ -121,9 +122,20 @@ public sealed partial class StationStore
             var unknown = p.Artists.Where(a => !byName.ContainsKey(a)).ToList();
             if (unknown.Count > 0) return new(400, "unknown artist: " + string.Join(", ", unknown.Take(5)));
 
+            var spec = new MixSpec([Visitors.Pool], p.MinYear, p.MaxYear, null, null, null,
+                Artists: [.. p.Artists.Select(a => byName[a])], Balance: p.Balance);
             var visitors = stations.Values.Where(s => s.Visitor is not null).ToList();
             if (visitors.FirstOrDefault(s => s.Visitor!.Session == p.Session) is { } mine)
-                return new(409, "You already have a station:", mine.Name);
+            {
+                // Update in place: the shared link keeps working; timers and IP count unchanged.
+                if (now - mine.Visitor!.Updated < TimeSpan.FromSeconds(10))
+                    return new(429, "Just updated, try again in a few seconds.", mine.Name);
+                mine.Visitor.Updated = now;
+                mine.Mix!.Set(spec);
+                Save(mine);
+                await audio.Flush(mine.Name, false);   // drop downloaded-ahead songs picked by the old filter
+                return new(200, $"{mine.Name}: updated", mine.Name);
+            }
             if (visitors.Count >= Visitors.MaxAlive) return new(429, "Too many stations right now, try again later.");
             var recent = createsByIp.TryGetValue(ip, out var l) ? l : createsByIp[ip] = [];
             recent.RemoveAll(t => now - t >= TimeSpan.FromHours(1));
@@ -136,9 +148,8 @@ public sealed partial class StationStore
             var s = new Station
             {
                 Name = name, Color = RandomColor(), Hidden = true,
-                Mix = new MixState(new MixSpec([Visitors.Pool], p.MinYear, p.MaxYear, null, null, null,
-                    Artists: [.. p.Artists.Select(a => byName[a])], Balance: p.Balance)),
-                Visitor = new VisitorInfo(now, p.Session, ip),
+                Mix = new MixState(spec),
+                Visitor = new VisitorInfo(now, p.Session, ip) { Updated = now },
             };
             stations[name] = s;
             recent.Add(now);
@@ -146,6 +157,19 @@ public sealed partial class StationStore
             await audio.Ensure(name, false);
             log.LogInformation("Visitor station {Name}: {Artists} ({Ip})", name, string.Join(", ", s.Mix.Spec.Artists!), ip);
             return new(201, $"{name}: created", name);
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>This session's visitor station and its choices (for the builder form); null if none.</summary>
+    public async Task<object?> MyVisitor(string session)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var s = stations.Values.FirstOrDefault(x => x.Visitor?.Session == session);
+            if (s?.Mix?.Spec is not { } m) return null;
+            return new { name = s.Name, artists = m.Artists ?? [], years = new[] { m.MinYear, m.MaxYear }, balance = m.Balance };
         }
         finally { gate.Release(); }
     }

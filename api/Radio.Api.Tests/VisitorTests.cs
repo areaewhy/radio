@@ -122,13 +122,22 @@ public sealed class VisitorTests : IDisposable
     }
 
     [Fact]
-    public async Task One_station_per_session()
+    public async Task Same_session_updates_its_station_in_place()
     {
-        var s = await WithPool();
-        var first = await s.CreateVisitor(Post(), "1.1.1.1");
-        var again = await s.CreateVisitor(Post(), "2.2.2.2");
-        Assert.Equal(409, again.Code);
+        var s = await WithPool(new VisitorRules(Pool: "pool", PerIpPerHour: 1));
+        var first = await s.CreateVisitor(Post("session-0001", "Rush"), "1.1.1.1");
+        Assert.Equal(429, (await s.CreateVisitor(Post("session-0001", "Yes"), "1.1.1.1")).Code);   // < 10 s apart
+        clock.Add(10);
+        var again = await s.CreateVisitor(Post("session-0001", "Yes"), "1.1.1.1");   // IP limit doesn't apply
+        Assert.Equal(200, again.Code);
         Assert.Equal(first.Name, again.Name);
+        Assert.Contains($"flush {first.Name} False", audio.Calls);
+        Assert.Equal(["y1"], (await Draw(s, first.Name!, 5)).Distinct());
+        var mine = JsonSerializer.Serialize(await s.MyVisitor("session-0001"), Json.Options);
+        Assert.Contains("\"artists\":[\"Yes\"]", mine);
+        Assert.Null(await s.MyVisitor("session-9999"));
+        clock.Add(590);   // 600 s after creation: the update didn't restart the start window
+        Assert.Equal([first.Name!], await s.SweepVisitors([]));
     }
 
     [Fact]
@@ -198,7 +207,7 @@ public sealed class VisitorTests : IDisposable
         clock.Add(10000);
 
         var s2 = NewStore();
-        Assert.Equal(409, (await s2.CreateVisitor(Post(), "1.1.1.1")).Code);   // session remembered
+        Assert.Equal(name, (await s2.MyVisitor("session-0001")) is { } v ? JsonDocument.Parse(JsonSerializer.Serialize(v, Json.Options)).RootElement.GetProperty("name").GetString() : null);   // session remembered
         Assert.Empty(await s2.SweepVisitors([]));
         clock.Add(300);
         Assert.Equal([name], await s2.SweepVisitors([]));

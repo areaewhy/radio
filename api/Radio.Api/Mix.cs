@@ -8,10 +8,11 @@ namespace Radio.Api;
 /// any, else the track's artist is one of them (exact, case-insensitive; no regex).
 /// Balance: null = a source station uniformly, then a track. 0..1 = an artist (across all sources)
 /// with weight tracks^(1 - balance), then one of their tracks: 0 = per track (big artists dominate),
-/// 1 = every artist equal, 0.5 = square root. Independent draws: an artist may repeat.</summary>
+/// 1 = every artist equal, 0.5 = square root. Independent draws: an artist may repeat.
+/// BalanceBy: null/"artist", or "album" (artist + album: each show weighted by its track count the same way).</summary>
 public sealed record MixSpec(
     List<string>? Stations, int? MinYear, int? MaxYear, string? Artist, string? Album, string? Title,
-    List<string>? Tags = null, List<string>? Artists = null, double? Balance = null);
+    List<string>? Tags = null, List<string>? Artists = null, double? Balance = null, string? BalanceBy = null);
 
 public static partial class MixYear
 {
@@ -42,8 +43,9 @@ public sealed class MixState
     public MixSpec Spec { get; private set; }
     Regex? artist, album, title;
     HashSet<string>? tags, artists;
-    /// <summary>Track count cached against the sources' total size (visitor mixes).</summary>
+    /// <summary>Track count cached against the sources (see StationStore.MixMatchCount).</summary>
     public (int Sig, int Count)? CountCache { get; set; }
+    public DateTimeOffset CountedAt { get; set; }
     readonly Queue<string> recent = new();
     readonly Dictionary<string, string> sourceOf = [];   // url -> source station name
     public string LastSource { get; set; } = "";

@@ -442,6 +442,74 @@ public sealed class MixTests : IDisposable
     }
 
     [Fact]
+    public async Task Balance_by_album_weights_shows_not_artists()
+    {
+        var s = NewStore();
+        // One artist, two shows (900 and 300 tracks): at balance 1 by album each show gets half the plays.
+        await s.Upsert(Src("a", [.. Enumerable.Range(0, 900).Select(i => T($"big{i}", "A", "Big-01-01-80")),
+            .. Enumerable.Range(0, 300).Select(i => T($"s{i}", "A", "Small-01-01-81"))]));
+        await s.Upsert(Mix("m1", Spec() with { Balance = 1, BalanceBy = "album" }));
+        var got = await Draw(s, "m1", 600);
+        Assert.InRange(got.Count(t => t.StartsWith('s')) / 600.0, 0.42, 0.58);   // equal shows: 0.5 (per track: 0.25)
+        Assert.Equal("album", StationStore.ParsePost("""{"name":"m","mix":{"balance_by":"Album"}}""").Mix!.BalanceBy);
+        Assert.Throws<FormatException>(() => StationStore.ParsePost("""{"name":"m","mix":{"balance_by":"song"}}"""));
+    }
+
+    [Fact]
+    public async Task Mix_lists_its_sources_auto_skips_that_it_matches()
+    {
+        var s = NewStore();
+        var bad = T("bad", "A");
+        await s.Upsert(Src("pool", bad, T("other", "B")));
+        await s.Upsert(Mix("m1", Spec(artist: "^A$")));
+        await s.Upsert(Mix("m2", Spec(artist: "^B$")));
+        for (int i = 0; i < 3; i++)
+        {
+            audio.Playing("pool", bad.Url, listeners: 1);
+            await s.Started("pool", bad.Url, 1);
+            await s.Vote("pool", $$"""{"session":"session-000{{i}}","track":"{{StationStore.TrackId(bad.Url)}}","vote":"down"}""", audio.Statuses![0]);
+            await s.Started("pool", "", 1);   // another song in between, so the next start counts
+        }
+        Assert.Single((await s.AutoSkipped("pool"))!);
+        Assert.Single((await s.AutoSkipped("m1"))!);
+        Assert.Empty((await s.AutoSkipped("m2"))!);
+    }
+
+    [Fact]
+    public async Task Stats_merge_by_normalized_url_once_per_pair()
+    {
+        var s = NewStore();
+        var a = new Track("https://www.x.com/A/one%20song.mp3", "one", "A");
+        await s.Upsert(Src("old", a, T("gone", "A")));
+        await s.Upsert(Src("pool", new Track("https://x.com/A/one song.mp3".Replace(" ", "%20"), "one", "A")));
+        for (int i = 0; i < 2; i++) { audio.Playing("old", a.Url); await s.Started("old", a.Url, 1); await s.Started("old", "", 1); }
+
+        var r = await s.MergeStats("pool", "old", again: false);
+        Assert.Equal(200, r!.Code);
+        Assert.Contains("1 recordings", r.Message);
+        Assert.Equal(409, (await s.MergeStats("pool", "old", again: false))!.Code);
+        Assert.Equal(200, (await s.MergeStats("pool", "old", again: true))!.Code);
+        Assert.Null(await s.MergeStats("pool", "nope", false));
+        var stats = File.ReadAllText(Path.Combine(dir, "pool.stats.json"));
+        Assert.Contains("\"url\":\"https://x.com/A/one%20song.mp3\"", stats);   // the pool's URL
+        Assert.Contains("\"plays\":4", stats);                                     // 2 plays, merged twice
+        Assert.True(NewStore() is var s2 && (await s2.MergeStats("pool", "old", false))!.Code == 409);   // guard survives restart
+    }
+
+    [Fact]
+    public async Task Count_cache_follows_filter_and_sources()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1", "A"), T("b1", "B")));
+        await s.Upsert(Mix("m1", Spec(artist: "^A$")));
+        Assert.Contains("\"tracks\":1", JsonSerializer.Serialize(await s.Info("m1", null), Json.Options));
+        await s.Upsert(Mix("m1", Spec()));
+        Assert.Contains("\"tracks\":2", JsonSerializer.Serialize(await s.Info("m1", null), Json.Options));
+        await s.Upsert(Src("b", T("c1", "C")));
+        Assert.Contains("\"tracks\":3", JsonSerializer.Serialize(await s.Info("m1", null), Json.Options));
+    }
+
+    [Fact]
     public async Task Cannot_turn_a_playlist_into_a_mix_or_back()
     {
         var s = NewStore();

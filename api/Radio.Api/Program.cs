@@ -123,8 +123,13 @@ static string ClientIp(HttpContext ctx) =>
 app.MapGet("/visitor/artists", async (StationStore store) =>
     await store.VisitorArtists() is { } l ? Json(l) : Message(503, "visitor stations are off"));
 
-// POST /visitor  {"session", "artists": [...], "years"?: [min|null, max|null]}
-// -> 201 {name, message}: a hidden mix, deleted when nobody listens; 409 {name}: you already have one.
+// GET /visitor/mine?session=<id>: this session's station and its choices, 404 if none.
+app.MapGet("/visitor/mine", async (string? session, StationStore store) =>
+    session is { Length: > 0 } && await store.MyVisitor(session) is { } v ? Json(v) : Message(404, "no station"));
+
+// POST /visitor  {"session", "artists": [...], "years"?: [min|null, max|null], "balance"?: 0..1}
+// -> 201 {name, message}: a hidden mix, deleted when nobody listens; 200 {name}: this session's
+// station was updated in place (same name and link).
 app.MapPost("/visitor", async (HttpContext ctx, StationStore store) =>
 {
     var buf = new char[16 * 1024];
@@ -179,6 +184,15 @@ app.MapPost("/playlist/{name}/sync", async (string name, HttpRequest req, Statio
     try { p = StationStore.ParseSync(await new StreamReader(req.Body).ReadToEndAsync()); }
     catch (FormatException e) { return Message(400, "bad sync: " + e.Message); }
     return await store.Sync(name, p) is { } r ? Message(r.Code, r.Message) : Message(404, $"no station {name}");
+});
+
+// POST /playlist/<to>/stats-from/<from>[?again=1]: add from's plays/skips/ups to the same recordings
+// on to (moving a station into a mix of a pool keeps its history). Once per pair unless again=1.
+app.MapPost("/playlist/{to}/stats-from/{from}", async (string to, string from, HttpRequest req, StationStore store) =>
+{
+    if (Refused(req) is { } no) return no;
+    var r = await store.MergeStats(to, from, req.Query["again"] == "1");
+    return r is null ? Message(404, $"no station {to} or {from}") : Message(r.Code, r.Message);
 });
 
 // DELETE /playlist/<name>: stops the station and removes its files.

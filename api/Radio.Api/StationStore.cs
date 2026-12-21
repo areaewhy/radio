@@ -166,7 +166,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         mix = s.Mix is { Spec: var m } ? new
         {
             stations = m.Stations, years = m.MinYear is null && m.MaxYear is null ? null : new int?[] { m.MinYear, m.MaxYear },
-            artist = m.Artist, album = m.Album, title = m.Title, tags = m.Tags, artists = m.Artists, balance = m.Balance,
+            artist = m.Artist, album = m.Album, title = m.Title, tags = m.Tags, artists = m.Artists, balance = m.Balance, balance_by = m.BalanceBy,
         } : null,
         visitor = s.Visitor,
     }, FileJson));
@@ -262,8 +262,10 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                 throw new FormatException("mix.artists must be an array of artist names");
             artists = [.. a.EnumerateArray().Select(e => e.GetString()!.Trim()).Where(e => e != "")];
         }
+        var by = Str(m, "balance_by") is { } bb ? bb.Trim().ToLowerInvariant() : null;
+        if (by is not (null or "artist" or "album")) throw new FormatException("mix.balance_by must be \"artist\" or \"album\"");
         var spec = new MixSpec(names, lo, hi, Str(m, "artist"), Str(m, "album"), Str(m, "title"), Tags(m, "mix.tags"), artists,
-            Balance(m, "mix.balance"));
+            Balance(m, "mix.balance"), by == "artist" ? null : by);
         try { MixState.Validate(spec); }
         catch (ArgumentException e) { throw new FormatException("mix has a bad regex: " + e.Message); }
         return spec;
@@ -430,10 +432,12 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         await gate.WaitAsync();
         try
         {
-            return stations.TryGetValue(name, out var s)
-                ? [.. s.Stats.Values.Where(e => e.AutoSkip)
-                    .Select(e => (object)new { title = e.Title, artist = e.Artist, album = e.Album, plays = e.Plays, skips = e.Skips })]
-                : null;
+            if (!stations.TryGetValue(name, out var s)) return null;
+            // A mix keeps no stats: its sources' auto-skips, for the recordings it would play.
+            var stats = s.Mix is not { } m ? s.Stats.Values.Where(e => e.AutoSkip)
+                : MixSources(s).SelectMany(src => src.Tracks.Where(t => m.Matches(t)
+                    && src.Stats.GetValueOrDefault(t.Url) is { AutoSkip: true }).Select(t => src.Stats[t.Url]));
+            return [.. stats.Select(e => (object)new { title = e.Title, artist = e.Artist, album = e.Album, plays = e.Plays, skips = e.Skips })];
         }
         finally { gate.Release(); }
     }
@@ -521,17 +525,19 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     /// <summary>Unique recordings: the same file on two sources (www. or not, escaped or not) counts once.</summary>
     int MixMatchCount(Station mix)
     {
+        // Polled by every page for every mix, and a mix may filter a 246k-track pool: counted again
+        // only when a source's size, the set of sources or the filter changes, or after 5 minutes
+        // (new auto-skips).
         var srcs = MixSources(mix).ToList();
-        if (mix.Visitor is not null)   // 246k-track pool, polled by every listener: count once per pool change
-        {
-            var sig = srcs.Sum(x => x.Tracks.Count);
-            if (mix.Mix!.CountCache is { } c && c.Sig == sig) return c.Count;
-            var n = srcs.Sum(src => MixCandidates(mix.Mix, src).Count());
-            mix.Mix.CountCache = (sig, n);
-            return n;
-        }
-        return srcs.Count == 1 ? MixCandidates(mix.Mix!, srcs[0]).Count()
-            : srcs.SelectMany(src => MixCandidates(mix.Mix!, src)).Select(t => MixState.Key(t.Url)).Distinct().Count();
+        var m = mix.Mix!;
+        var sig = HashCode.Combine(srcs.Count, srcs.Sum(x => x.Tracks.Count), string.Join(",", srcs.Select(x => x.Name)));
+        var now = time.GetUtcNow();
+        if (m.CountCache is { } c && c.Sig == sig && now - m.CountedAt < TimeSpan.FromMinutes(5)) return c.Count;
+        var n = srcs.Count == 1 ? MixCandidates(m, srcs[0]).Count()
+            : srcs.SelectMany(src => MixCandidates(m, src)).Select(t => MixState.Key(t.Url)).Distinct().Count();
+        m.CountCache = (sig, n);
+        m.CountedAt = now;
+        return n;
     }
 
     /// <summary>The station whose stats a mix's track counts toward; null for non-mix or unknown.</summary>
@@ -548,7 +554,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         var fresh = all.Select(x => (x.Src, Tracks: x.Tracks.Where(t => !m.IsRecent(t.Url)).ToList()))
             .Where(x => x.Tracks.Count > 0).ToList();
         var pool = fresh.Count > 0 ? fresh : all;   // nothing fresh: allow repeats
-        if (m.Spec.Balance is { } b) return PickByArtist(m, pool, b);
+        if (m.Spec.Balance is { } b) return PickBalanced(m, pool, b, m.Spec.BalanceBy == "album");
         if (pool.Count > 1) pool = [.. pool.Where(x => x.Src.Name != m.LastSource)];
         var (pick, tracks) = pool[Random.Shared.Next(pool.Count)];
         var t = tracks[Random.Shared.Next(tracks.Count)];
@@ -556,12 +562,12 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         return t;
     }
 
-    /// <summary>Balance set: an artist with weight tracks^(1 - balance) among the matching fresh
-    /// tracks of all sources, then one of their tracks uniformly.</summary>
-    static Track PickByArtist(MixState m, List<(Station Src, List<Track> Tracks)> pool, double balance)
+    /// <summary>Balance set: an artist (or, byAlbum, an artist's album) with weight tracks^(1 - balance)
+    /// among the matching fresh tracks of all sources, then one of its tracks uniformly.</summary>
+    static Track PickBalanced(MixState m, List<(Station Src, List<Track> Tracks)> pool, double balance, bool byAlbum)
     {
         var groups = pool.SelectMany(x => x.Tracks.Select(t => (x.Src, T: t)))
-            .GroupBy(x => x.T.Artist ?? "", StringComparer.OrdinalIgnoreCase)
+            .GroupBy(x => byAlbum ? (x.T.Artist ?? "") + "\n" + (x.T.Album ?? "") : x.T.Artist ?? "", StringComparer.OrdinalIgnoreCase)
             .Select(g => g.ToList()).ToList();
         var weights = groups.Select(g => Math.Pow(g.Count, 1 - balance)).ToList();
         var r = Random.Shared.NextDouble() * weights.Sum();
@@ -962,13 +968,48 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     }
 
     /// <summary>DELETE /playlist/name: stops the station and removes its files.</summary>
+    /// <summary>POST /playlist/to/stats-from/from: adds from's plays, skips and ups to the same
+    /// recordings on to (matched by MixState.Key, saved under to's URL). Recordings to doesn't have are
+    /// skipped. Once per pair (recorded in to.merged), unless again: a second run would double counts.</summary>
+    public async Task<Change?> MergeStats(string to, string from, bool again)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.TryGetValue(to, out var t) || !stations.TryGetValue(from, out var f)) return null;
+            if (t == f) return new(400, "a station can't merge into itself");
+            if (t.Mix is not null || f.Mix is not null) return new(400, "mixes keep no stats");
+            var donePath = FilePath(to, ".merged");
+            var done = File.Exists(donePath) ? File.ReadAllLines(donePath).ToHashSet() : [];
+            if (done.Contains(from) && !again) return new(409, $"{from} was already merged into {to} (add ?again=1 to add its counts again)");
+            var urlOf = new Dictionary<string, string>();
+            foreach (var tr in t.Tracks) urlOf.TryAdd(MixState.Key(tr.Url), tr.Url);
+            int merged = 0, missing = 0;
+            foreach (var st in f.Stats.Values)
+            {
+                if (!urlOf.TryGetValue(MixState.Key(st.Url), out var url)) { missing++; continue; }
+                if (!t.Stats.TryGetValue(url, out var mine))
+                    t.Stats[url] = mine = new Stat { Url = url, Title = st.Title, Artist = st.Artist, Album = st.Album };
+                mine.Plays += st.Plays;
+                mine.Skips += st.Skips;
+                mine.Ups += st.Ups;
+                merged++;
+            }
+            SaveStats(t);
+            done.Add(from);
+            WriteFile(donePath, string.Join("\n", done) + "\n");
+            return new(200, $"{to}: merged stats of {merged} recordings from {from}" + (missing > 0 ? $"; {missing} not on {to}, skipped" : ""));
+        }
+        finally { gate.Release(); }
+    }
+
     public async Task<bool> Delete(string name)
     {
         await gate.WaitAsync();
         try
         {
             if (!stations.Remove(name)) return false;
-            foreach (var ext in new[] { ".json", ".pos", ".playing", ".stats.json" })
+            foreach (var ext in new[] { ".json", ".pos", ".playing", ".stats.json", ".merged" })
             {
                 try { File.Delete(FilePath(name, ext)); }
                 catch (Exception e) { log.LogWarning("Can't delete {Name}{Ext}: {Message}", name, ext, e.Message); }

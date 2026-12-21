@@ -163,9 +163,16 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
   track. With `"balance": 0..1` an artist is chosen instead (across all sources), weighted
   tracks^(1 - balance): 0 = per track (an artist with 800x the tracks plays 800x as often), 0.5 = square
   root (28x), 1 = every artist equal; then one of their tracks. Each song is an independent draw, so an
-  artist can play twice in a row. Recent tracks (last 200) and the previous source are avoided when alternatives exist;
+  artist can play twice in a row. `"balance_by": "album"` weights each show (artist + album) the same
+  way instead of each artist. Recent tracks (last 200) and the previous source are avoided when alternatives exist;
   tracks a source auto-skipped are excluded. A file on two sources is one track (URLs compared
   without scheme, `www.` or escaping), for that check and for the mix's track count.
+- A mix's auto-skipped list (`/autoskipped/<mix>`) = its sources' auto-skips that it matches.
+- **Band stations as mixes of the pool**: `python playlist.py to-mix <url> --name rush --artists Rush
+  --balance 0.5 --by album` merges the station's plays, votes and auto-skips into the pool
+  (`POST /playlist/<pool>/stats-from/<station>`, matched by URL without scheme, `www.` or escaping; once
+  per pair unless `?again=1`), deletes the playlist and creates the mix with the same name and color.
+  Listeners drop for a moment. Stats are then shared: a recording auto-skipped anywhere is skipped everywhere.
 - **Hidden source**: push a playlist with `"hidden": true` (`playlist.py push ... --hidden`) to keep it
   off `/stations` and out of every mix that doesn't name it. Example: `random-andymp3` = a mix of
   the hidden `andymp3-all`, so `random-everything` stays one pick per band.
@@ -183,9 +190,12 @@ random name (`dusty-fiddle-86`); the player's Share button sends its link.
   `VISITOR_IDLE_SECONDS` (300) after the last listener leaves. A restart gives each one a fresh idle window.
 - Limits: `VISITOR_MAX` (20) alive at once, `VISITOR_PER_IP_HOUR` (3) per client address (Cloudflare's
   `CF-Connecting-IP`, else the connection's), 1 alive per browser session, 50 artists.
+- Making a station again from the same browser session updates it in place (same name and link; at most
+  every 10 s; timers and the per-IP count unchanged). `/make` starts from its current choices
+  (`GET /visitor/mine?session=...`).
 - No pool station = off (`/make` says so). API: `GET /visitor/artists`, `POST /visitor`
-  `{"session", "artists": [...], "years"?: [min|null, max|null]}` -> 201 `{name}`; 409 `{name}` = this
-  session already has one; 429 = a limit.
+  `{"session", "artists": [...], "years"?: [min|null, max|null], "balance"?: 0..1}` -> 201 `{name}`
+  (new) or 200 `{name}` (updated); 429 = a limit.
 - Mixes can use the same filter: `"artists": ["Rush", "Yes"]` (exact, case-insensitive).
 - The builder's slider sets `"balance"` (default 0.5; see Mix stations).
 

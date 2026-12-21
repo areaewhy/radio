@@ -6,6 +6,7 @@
   python playlist.py push <station-url> --mix mix.json --name classic
   python playlist.py push <station-url> pool.json --name pool --hidden   # source for one mix only
   python playlist.py delete <station-url> --name acdc
+  python playlist.py to-mix <station-url> --name rush --artists Rush [--balance 0.5 --by album]
 
 push sends the file to POST /playlist. Token: RADIO_TOKEN env var, else
 ~/.config/radio/token (keep it out of the repo).
@@ -109,6 +110,33 @@ def push(station, path, name, color=None, mix=None, hidden=False):
     send(req)
 
 
+def to_mix(station, name, artists, pool, balance, by):
+    """A playlist station becomes a mix of the pool (same name and color): its plays, votes and
+    auto-skips are merged into the pool first. Listeners drop for a moment (delete + create)."""
+    base = station.rstrip("/")
+    q = urllib.parse.quote
+    with urllib.request.urlopen(urllib.request.Request(base + "/nowplaying/" + q(name),
+                                headers={"User-Agent": "playlist-push/1.0"}), timeout=30) as r:
+        info = json.load(r)
+    if info.get("mix"):
+        sys.exit(f"{name} is already a mix")
+    auth = {"Authorization": f"Bearer {token()}", "User-Agent": "playlist-push/1.0"}
+    try:
+        send(urllib.request.Request(f"{base}/playlist/{q(pool)}/stats-from/{q(name)}", method="POST", headers=auth))
+    except SystemExit:
+        print("stats merge refused (see above); stopping before anything is deleted", file=sys.stderr)
+        raise
+    send(urllib.request.Request(f"{base}/playlist/{q(name)}", method="DELETE", headers=auth))
+    mix = {"stations": [pool], "artists": artists}
+    if balance is not None:
+        mix["balance"] = balance
+    if by:
+        mix["balance_by"] = by
+    body = json.dumps({"name": name, "color": info["color"], "mix": mix}, ensure_ascii=False).encode("utf-8")
+    send(urllib.request.Request(base + "/playlist", data=body, method="POST",
+                                headers={**auth, "Content-Type": "application/json"}))
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -125,6 +153,13 @@ def main():
     pu.add_argument("--color", help="#RRGGBB accent (default: kept, or random for a new station)")
     pu.add_argument("--mix", metavar="FILE.json", help="push a mix station: FILE holds the mix spec object (no playlist file)")
     pu.add_argument("--hidden", action="store_true", help="off /stations and out of mixes that don't name it")
+    tm = sub.add_parser("to-mix", help="turn a playlist station into a mix of the pool, keeping its stats")
+    tm.add_argument("station")
+    tm.add_argument("--name", required=True)
+    tm.add_argument("--artists", nargs="+", required=True, help="artist names as in the pool (andymp3 folders)")
+    tm.add_argument("--pool", default="andymp3-all")
+    tm.add_argument("--balance", type=float, help="0..1, see README > Mix stations")
+    tm.add_argument("--by", choices=["artist", "album"], help="what balance groups by (default artist)")
     de = sub.add_parser("delete")
     de.add_argument("station")
     de.add_argument("--name", required=True)
@@ -137,6 +172,8 @@ def main():
         write(tracks, a.out)
     elif a.cmd == "push":
         push(a.station, a.file, a.name, a.color, a.mix, a.hidden)
+    elif a.cmd == "to-mix":
+        to_mix(a.station, a.name, a.artists, a.pool, a.balance, a.by)
     elif a.cmd == "delete":
         delete(a.station, a.name)
     else:
