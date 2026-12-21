@@ -102,6 +102,17 @@ public sealed class VisitorTests : IDisposable
     }
 
     [Fact]
+    public async Task Balance_option_reaches_the_mix()
+    {
+        Assert.Equal(0.5, StationStore.ParseVisitor("""{"session":"session-0001","artists":["Rush"],"balance":0.5}""").Balance);
+        Assert.Throws<FormatException>(() => StationStore.ParseVisitor("""{"session":"session-0001","artists":["Rush"],"balance":2}"""));
+        var s = await WithPool();
+        var name = (await s.CreateVisitor(Post("session-0001", "Rush", "Yes") with { Balance = 1 }, "1.1.1.1")).Name!;
+        Assert.Contains("\"balance\":1", JsonSerializer.Serialize(await s.Info(name, null), Json.Options));
+        Assert.Equal(["r1", "r2", "y1"], (await Draw(s, name, 20)).Distinct().Order());
+    }
+
+    [Fact]
     public async Task Unknown_artist_is_refused()
     {
         var s = await WithPool();

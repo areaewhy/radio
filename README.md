@@ -160,7 +160,10 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
   tag filter. Example: the prog-70s station = Camel + Genesis songs from their pre-1979 studio albums,
   from shows of any year: `{"stations": ["camel","genesis"], "tags": ["album:foxtrot", ...]}`.
 - Each song: a source station is chosen uniformly among those with a match, then a random matching
-  track. Recent tracks (last 200) and the previous source are avoided when alternatives exist;
+  track. With `"balance": 0..1` an artist is chosen instead (across all sources), weighted
+  tracks^(1 - balance): 0 = per track (an artist with 800x the tracks plays 800x as often), 0.5 = square
+  root (28x), 1 = every artist equal; then one of their tracks. Each song is an independent draw, so an
+  artist can play twice in a row. Recent tracks (last 200) and the previous source are avoided when alternatives exist;
   tracks a source auto-skipped are excluded. A file on two sources is one track (URLs compared
   without scheme, `www.` or escaping), for that check and for the mix's track count.
 - **Hidden source**: push a playlist with `"hidden": true` (`playlist.py push ... --hidden`) to keep it
@@ -184,6 +187,7 @@ random name (`dusty-fiddle-86`); the player's Share button sends its link.
   `{"session", "artists": [...], "years"?: [min|null, max|null]}` -> 201 `{name}`; 409 `{name}` = this
   session already has one; 429 = a limit.
 - Mixes can use the same filter: `"artists": ["Rush", "Yes"]` (exact, case-insensitive).
+- The builder's slider sets `"balance"` (default 0.5; see Mix stations).
 
 ### Live stations (jellytune)
 

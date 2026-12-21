@@ -5,10 +5,13 @@ namespace Radio.Api;
 /// <summary>A mix station's filter. It owns no tracks: every Next() picks from the other
 /// stations' current lists. Stations null/empty = all eligible; years inclusive, either end open.
 /// Tags null/empty = no tag filter, else a track needs at least one of them. Artists null/empty =
-/// any, else the track's artist is one of them (exact, case-insensitive; no regex).</summary>
+/// any, else the track's artist is one of them (exact, case-insensitive; no regex).
+/// Balance: null = a source station uniformly, then a track. 0..1 = an artist (across all sources)
+/// with weight tracks^(1 - balance), then one of their tracks: 0 = per track (big artists dominate),
+/// 1 = every artist equal, 0.5 = square root. Independent draws: an artist may repeat.</summary>
 public sealed record MixSpec(
     List<string>? Stations, int? MinYear, int? MaxYear, string? Artist, string? Album, string? Title,
-    List<string>? Tags = null, List<string>? Artists = null);
+    List<string>? Tags = null, List<string>? Artists = null, double? Balance = null);
 
 public static partial class MixYear
 {
@@ -44,6 +47,7 @@ public sealed class MixState
     readonly Queue<string> recent = new();
     readonly Dictionary<string, string> sourceOf = [];   // url -> source station name
     public string LastSource { get; set; } = "";
+
 
     public MixState(MixSpec spec) { Spec = spec; Compile(); }
 

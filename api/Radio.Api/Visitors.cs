@@ -35,8 +35,9 @@ public sealed record VisitorInfo(DateTimeOffset Created, string Session, string 
     [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset LastHeard { get; set; }
 }
 
-/// <summary>POST /visitor body: {"session", "artists": [...], "years"?: [min|null, max|null]}.</summary>
-public sealed record VisitorPost(string Session, List<string> Artists, int? MinYear, int? MaxYear);
+/// <summary>POST /visitor body: {"session", "artists": [...], "years"?: [min|null, max|null],
+/// "balance"?: 0..1 (0 = per track, 1 = every artist equal; see MixSpec)}.</summary>
+public sealed record VisitorPost(string Session, List<string> Artists, int? MinYear, int? MaxYear, double? Balance = null);
 
 public sealed record ArtistCount(string Name, int Tracks);
 
@@ -76,7 +77,7 @@ public sealed partial class StationStore
                 hi = Year(y[1]);
                 if (lo > hi) throw new FormatException("years: min is after max");
             }
-            return new(session, artists, lo, hi);
+            return new(session, artists, lo, hi, Balance(r, "balance"));
         }
 
         static int? Year(JsonElement e) => e.ValueKind == JsonValueKind.Null ? null
@@ -136,7 +137,7 @@ public sealed partial class StationStore
             {
                 Name = name, Color = RandomColor(), Hidden = true,
                 Mix = new MixState(new MixSpec([Visitors.Pool], p.MinYear, p.MaxYear, null, null, null,
-                    Artists: [.. p.Artists.Select(a => byName[a])])),
+                    Artists: [.. p.Artists.Select(a => byName[a])], Balance: p.Balance)),
                 Visitor = new VisitorInfo(now, p.Session, ip),
             };
             stations[name] = s;

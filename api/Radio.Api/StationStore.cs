@@ -166,7 +166,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         mix = s.Mix is { Spec: var m } ? new
         {
             stations = m.Stations, years = m.MinYear is null && m.MaxYear is null ? null : new int?[] { m.MinYear, m.MaxYear },
-            artist = m.Artist, album = m.Album, title = m.Title, tags = m.Tags, artists = m.Artists,
+            artist = m.Artist, album = m.Album, title = m.Title, tags = m.Tags, artists = m.Artists, balance = m.Balance,
         } : null,
         visitor = s.Visitor,
     }, FileJson));
@@ -262,7 +262,8 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                 throw new FormatException("mix.artists must be an array of artist names");
             artists = [.. a.EnumerateArray().Select(e => e.GetString()!.Trim()).Where(e => e != "")];
         }
-        var spec = new MixSpec(names, lo, hi, Str(m, "artist"), Str(m, "album"), Str(m, "title"), Tags(m, "mix.tags"), artists);
+        var spec = new MixSpec(names, lo, hi, Str(m, "artist"), Str(m, "album"), Str(m, "title"), Tags(m, "mix.tags"), artists,
+            Balance(m, "mix.balance"));
         try { MixState.Validate(spec); }
         catch (ArgumentException e) { throw new FormatException("mix has a bad regex: " + e.Message); }
         return spec;
@@ -293,6 +294,12 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             return new(start, Seconds(r.GetProperty("position")), Bool(r, "playing"), Str(r, "url"));
         }
     }
+
+    /// <summary>Optional number 0..1 (mix artist balance); null when absent.</summary>
+    static double? Balance(JsonElement o, string label) =>
+        !Has(o, "balance") ? null
+        : o.GetProperty("balance") is { ValueKind: JsonValueKind.Number } v && v.TryGetDouble(out var d) && d is >= 0 and <= 1 ? d
+        : throw new FormatException(label + " must be a number from 0 to 1");
 
     static bool Has(JsonElement o, string p) =>
         o.TryGetProperty(p, out var v) && v.ValueKind != JsonValueKind.Null;
@@ -541,10 +548,27 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         var fresh = all.Select(x => (x.Src, Tracks: x.Tracks.Where(t => !m.IsRecent(t.Url)).ToList()))
             .Where(x => x.Tracks.Count > 0).ToList();
         var pool = fresh.Count > 0 ? fresh : all;   // nothing fresh: allow repeats
+        if (m.Spec.Balance is { } b) return PickByArtist(m, pool, b);
         if (pool.Count > 1) pool = [.. pool.Where(x => x.Src.Name != m.LastSource)];
         var (pick, tracks) = pool[Random.Shared.Next(pool.Count)];
         var t = tracks[Random.Shared.Next(tracks.Count)];
         m.Remember(t.Url, pick.Name);
+        return t;
+    }
+
+    /// <summary>Balance set: an artist with weight tracks^(1 - balance) among the matching fresh
+    /// tracks of all sources, then one of their tracks uniformly.</summary>
+    static Track PickByArtist(MixState m, List<(Station Src, List<Track> Tracks)> pool, double balance)
+    {
+        var groups = pool.SelectMany(x => x.Tracks.Select(t => (x.Src, T: t)))
+            .GroupBy(x => x.T.Artist ?? "", StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.ToList()).ToList();
+        var weights = groups.Select(g => Math.Pow(g.Count, 1 - balance)).ToList();
+        var r = Random.Shared.NextDouble() * weights.Sum();
+        var i = 0;
+        while (i < groups.Count - 1 && (r -= weights[i]) >= 0) i++;
+        var (src, t) = groups[i][Random.Shared.Next(groups[i].Count)];
+        m.Remember(t.Url, src.Name);
         return t;
     }
 

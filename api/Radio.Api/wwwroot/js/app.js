@@ -179,6 +179,7 @@ function Builder() {
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState([]);
   const [from, setFrom] = useState(''), [to, setTo] = useState('');
+  const [balance, setBalance] = useState(0.5);
   const [busy, setBusy] = useState(false), [err, setErr] = useState(''), [mine, setMine] = useState('');
   useEffect(() => {
     fetch('/visitor/artists', { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
@@ -190,7 +191,7 @@ function Builder() {
   async function create(e) {
     e.preventDefault();
     setBusy(true); setErr(''); setMine('');
-    const body = { session: sid, artists: picked };
+    const body = { session: sid, artists: picked, balance };
     if (from || to) body.years = [from ? +from : null, to ? +to : null];
     try {
       const r = await fetch('/visitor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -219,6 +220,9 @@ function Builder() {
         <label>From year <input type="number" min="1900" max="2100" placeholder="any" value=${from} onInput=${e => setFrom(e.target.value)} /></label>
         <label>To year <input type="number" min="1900" max="2100" placeholder="any" value=${to} onInput=${e => setTo(e.target.value)} /></label>
       </div>
+      ${picked.length > 1 && html`<label class="balance">How often each artist plays
+        <input type="range" min="0" max="1" step="0.25" value=${balance} onInput=${e => setBalance(+e.target.value)} />
+        <span class="ends"><span>More tracks, more plays</span><span>All artists equal</span></span></label>`}
       <button type="submit" class="tune" disabled=${busy || !picked.length}>
         ${busy ? 'Making…' : !picked.length ? 'Pick an artist' : from || to ? 'Make station' : `Make station (${tracks.toLocaleString()} tracks)`}</button>
       ${err && html`<p class="err" role="alert">${err}${mine && html` <${Link} href=${'/listen/' + encodeURIComponent(mine)}>Go to ${mine}<//>`}</p>`}

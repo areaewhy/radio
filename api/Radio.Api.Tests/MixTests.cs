@@ -399,6 +399,48 @@ public sealed class MixTests : IDisposable
         Assert.Equal(["one", "three", "two"], got.Order());
     }
 
+    [Theory]
+    [InlineData(0.0, 0.20)]   // per track: 500 / 2500
+    [InlineData(0.5, 0.33)]   // sqrt: 22.4 / (44.7 + 22.4)
+    [InlineData(1.0, 0.50)]   // every artist equal
+    public async Task Balance_scales_artist_weight(double balance, double bShare)
+    {
+        var s = NewStore();
+        // Two stations, one artist spread over both: weighting is per artist, not per station.
+        await s.Upsert(Src("one", [.. Enumerable.Range(0, 1000).Select(i => T($"a{i}", "A"))]));
+        await s.Upsert(Src("two", [.. Enumerable.Range(1000, 1000).Select(i => T($"a{i}", "A")),
+            .. Enumerable.Range(0, 500).Select(i => T($"b{i}", "b"))]));
+        await s.Upsert(Mix("m1", Spec() with { Balance = balance }));
+
+        var got = await Draw(s, "m1", 1500);
+        Assert.InRange(got.Count(t => t[0] == 'b') / 1500.0, bShare - 0.05, bShare + 0.05);
+        Assert.Contains(Enumerable.Range(1, 1499), i => got[i][0] == got[i - 1][0]);   // an artist may repeat
+    }
+
+    [Fact]
+    public void ParsePost_reads_mix_balance()
+    {
+        Assert.Equal(0.5, StationStore.ParsePost("""{"name":"m","mix":{"balance":0.5}}""").Mix!.Balance);
+        Assert.Null(StationStore.ParsePost("""{"name":"m","mix":{}}""").Mix!.Balance);
+    }
+
+    [Theory]
+    [InlineData("1.5")]
+    [InlineData("-0.1")]
+    [InlineData("\"half\"")]
+    public void ParsePost_rejects_bad_balance(string v) =>
+        Assert.Throws<FormatException>(() => StationStore.ParsePost($$$"""{"name":"m","mix":{"balance":{{{v}}}}}"""));
+
+    [Fact]
+    public async Task Balance_survives_save_and_load()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("a", T("a1", "A"), T("b1", "B")));
+        await s.Upsert(Mix("m1", Spec() with { Balance = 0.5 }));
+        Assert.Contains("\"balance\":0.5", File.ReadAllText(Path.Combine(dir, "m1.json")));
+        Assert.Contains("\"balance\":0.5", JsonSerializer.Serialize(await NewStore().Info("m1", null), Json.Options));
+    }
+
     [Fact]
     public async Task Cannot_turn_a_playlist_into_a_mix_or_back()
     {
