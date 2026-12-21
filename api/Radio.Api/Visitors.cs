@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Radio.Api;
 
 /// <summary>Random station names for visitor stations: "velvet-thunder-42" (adjective-noun-NN,
-/// ~250k combinations). Every word is lowercase a-z, so the result is a valid station name.</summary>
+/// 48 x 48 x 90 = ~207k combinations). Every word is lowercase a-z, so the result is a valid station name.</summary>
 public static class NameGen
 {
     static readonly string[] Adjectives = ["amber", "bold", "brave", "bright", "cosmic", "crimson", "crystal",
