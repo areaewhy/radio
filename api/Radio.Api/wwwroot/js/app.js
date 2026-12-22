@@ -162,7 +162,9 @@ function StationList() {
   const busy = (stations || []).filter(s => s.listeners > 0)
     .sort((a, b) => b.listeners - a.listeners || a.name.localeCompare(b.name));
   // Visitor stations come in only while someone listens: Listening now, never the lists below.
-  const mixes = (stations || []).filter(s => s.mix && !s.visitor), plain = (stations || []).filter(s => !s.mix && !s.visitor);
+  // A mix of one artist (a band station drawn from the pool) is listed with the plain stations.
+  const blend = s => s.mix && !(s.mix.artists?.length === 1);
+  const mixes = (stations || []).filter(s => blend(s) && !s.visitor), plain = (stations || []).filter(s => !blend(s) && !s.visitor);
   return html`<main class="list">
     <h1>Radio</h1>
     <p class="makeit"><${Link} href="/make">Make your own station →<//></p>

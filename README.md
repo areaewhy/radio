@@ -173,6 +173,7 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
   (`POST /playlist/<pool>/stats-from/<station>`, matched by URL without scheme, `www.` or escaping; once
   per pair unless `?again=1`), deletes the playlist and creates the mix with the same name and color.
   Listeners drop for a moment. Stats are then shared: a recording auto-skipped anywhere is skipped everywhere.
+  The page lists a mix of exactly one artist with the plain stations, not under Mix stations.
 - **Hidden source**: push a playlist with `"hidden": true` (`playlist.py push ... --hidden`) to keep it
   off `/stations` and out of every mix that doesn't name it. Example: `random-andymp3` = a mix of
   the hidden `andymp3-all`, so `random-everything` stays one pick per band.
