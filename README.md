@@ -176,6 +176,10 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
 - **Hidden source**: push a playlist with `"hidden": true` (`playlist.py push ... --hidden`) to keep it
   off `/stations` and out of every mix that doesn't name it. Example: `random-andymp3` = a mix of
   the hidden `andymp3-all`, so `random-everything` stays one pick per band.
+- **Refreshing a big source in one step**: upload the new list in chunks to a hidden staging playlist
+  (`POST /playlist`, then `/append`), then `POST /playlist/<pool>/tracks-from/<staging>`: the pool's
+  tracks become the staging list's at once and the staging station is deleted. The pool keeps its stats,
+  color and hidden flag, so a failed upload never leaves the mixes on a half list.
 - Plays and votes count toward the source station; the mix keeps no stats. Combining `mix` with
   `tracks`, `live`, `broadcast` or `fallback` is rejected, as is a bad regex or `years`.
 

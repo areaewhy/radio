@@ -497,6 +497,31 @@ public sealed class MixTests : IDisposable
     }
 
     [Fact]
+    public async Task Tracks_from_swaps_a_staged_list_in_whole()
+    {
+        var s = NewStore();
+        var keep = T("keep", "A");
+        await s.Upsert(Src("pool", keep, T("old", "A")) with { Hidden = true });
+        await s.Upsert(Mix("m", Spec(["pool"])));
+        audio.Playing("pool", keep.Url); await s.Started("pool", keep.Url, 1); await s.Started("pool", "", 1);
+        await s.Upsert(Src("stage", keep, T("new1", "B")) with { Hidden = true });
+        await s.Append("stage", [T("new2", "B")]);
+
+        Assert.Equal(400, (await s.TracksFrom("pool", "m"))!.Code);   // a mix has no tracks
+        Assert.Equal(400, (await s.TracksFrom("pool", "pool"))!.Code);
+        Assert.Null(await s.TracksFrom("pool", "nope"));
+        Assert.Equal(200, (await s.TracksFrom("pool", "stage"))!.Code);
+
+        Assert.False(await s.Exists("stage"));
+        var r = NewStore();   // what was saved
+        Assert.Equal(["keep", "new1", "new2"], JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "pool.json")))
+            .RootElement.GetProperty("tracks").EnumerateArray().Select(t => t.GetProperty("title").GetString()).ToArray());
+        Assert.Contains("\"plays\":1", File.ReadAllText(Path.Combine(dir, "pool.stats.json")));   // stats kept
+        Assert.DoesNotContain(await r.List(null), o => JsonSerializer.Serialize(o).Contains("\"name\":\"pool\""));   // still hidden
+        Assert.Equal(3, (await Draw(r, "m", 30)).Distinct().Count());   // the mix sees the new list
+    }
+
+    [Fact]
     public async Task Count_cache_follows_filter_and_sources()
     {
         var s = NewStore();

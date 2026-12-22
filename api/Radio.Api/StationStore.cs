@@ -1006,6 +1006,31 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         finally { gate.Release(); }
     }
 
+    /// <summary>POST /playlist/to/tracks-from/from: to's tracks become from's in one step, then from
+    /// is deleted (a big list uploaded in chunks to a staging station swaps in whole). Like a
+    /// replace: to keeps its stats, color and hidden flag; the new list starts after the current song.</summary>
+    public async Task<Change?> TracksFrom(string to, string from)
+    {
+        int n;
+        await gate.WaitAsync();
+        try
+        {
+            if (!stations.TryGetValue(to, out var t) || !stations.TryGetValue(from, out var f)) return null;
+            if (t == f) return new(400, "a station can't take its own tracks");
+            if (NotAPlaylist(t) is { } k1) return new(400, $"{to} is {k1} station");
+            if (NotAPlaylist(f) is { } k2) return new(400, $"{from} is {k2} station");
+            t.Tracks = f.Tracks;
+            n = t.Tracks.Count;
+            SetPos(t, 0);
+            SetPlaying(t, -1);
+            Save(t);
+            await audio.Flush(t.Name, false);   // drop downloaded-ahead tracks of the old list
+        }
+        finally { gate.Release(); }
+        await Delete(from);
+        return new(200, $"{to}: replaced with {from}'s {n} tracks; {from} deleted");
+    }
+
     public async Task<bool> Delete(string name)
     {
         await gate.WaitAsync();

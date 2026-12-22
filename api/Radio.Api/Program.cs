@@ -195,6 +195,15 @@ app.MapPost("/playlist/{to}/stats-from/{from}", async (string to, string from, H
     return r is null ? Message(404, $"no station {to} or {from}") : Message(r.Code, r.Message);
 });
 
+// POST /playlist/<to>/tracks-from/<from>: to's tracks become from's in one step, then from is
+// deleted. Upload a big list in chunks to a hidden staging station, then swap it in whole.
+app.MapPost("/playlist/{to}/tracks-from/{from}", async (string to, string from, HttpRequest req, StationStore store) =>
+{
+    if (Refused(req) is { } no) return no;
+    var r = await store.TracksFrom(to, from);
+    return r is null ? Message(404, $"no station {to} or {from}") : Message(r.Code, r.Message);
+});
+
 // DELETE /playlist/<name>: stops the station and removes its files.
 app.MapDelete("/playlist/{name}", async (string name, HttpRequest req, StationStore store) =>
 {
