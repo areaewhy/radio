@@ -152,7 +152,8 @@ function StationList() {
   // Most listeners first; the full list below stays alphabetical.
   const busy = (stations || []).filter(s => s.listeners > 0)
     .sort((a, b) => b.listeners - a.listeners || a.name.localeCompare(b.name));
-  const mixes = (stations || []).filter(s => s.mix), plain = (stations || []).filter(s => !s.mix);
+  // Visitor stations come in only while someone listens: Listening now, never the lists below.
+  const mixes = (stations || []).filter(s => s.mix && !s.visitor), plain = (stations || []).filter(s => !s.mix && !s.visitor);
   return html`<main class="list">
     <h1>Radio</h1>
     <p class="makeit"><${Link} href="/make">Make your own station →<//></p>
@@ -212,8 +213,9 @@ function Builder() {
   return html`<main class="list builder">
     <${Link} class="back" href="/">← all stations<//>
     <h1>Make a station</h1>
-    <p class="intro">Pick artists; your station plays a random mix of their shows. It's private: share the
-      link to let someone listen. It goes away when nobody has listened for a few minutes.</p>
+    <p class="intro">Pick artists; your station plays a random mix of their shows. It's unlisted: share the
+      link to let someone listen. While someone is listening it also shows under Listening now. It goes
+      away when nobody has listened for a few minutes.</p>
     ${artists === null ? html`<p class="empty">Loading…</p>`
     : !artists.length ? html`<p class="empty">Making stations is off right now.</p>`
     : html`<form onSubmit=${create}>

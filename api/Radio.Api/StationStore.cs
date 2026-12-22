@@ -390,6 +390,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         // Only a mix carries "mix": the page contract for other stations stays as it was.
         var node = System.Text.Json.JsonSerializer.SerializeToNode(info, Json.Options)!.AsObject();
         node["mix"] = System.Text.Json.JsonSerializer.SerializeToNode(s.Mix.Spec, Json.Options);
+        if (s.Visitor is not null) node["visitor"] = true;   // only visitor stations carry it
         return node;
     }
 
@@ -407,13 +408,15 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     static AudioStatus StatusFor(Station s, IEnumerable<AudioStatus>? all) =>
         all?.FirstOrDefault(a => a.Name == s.Name) ?? AudioStatus.Idle(s.Name, s.Broadcast);
 
-    /// <summary>Public list: live, broadcast and hidden stations are secret (reachable only by name).</summary>
+    /// <summary>Public list: live, broadcast and hidden stations are secret (reachable only by name),
+    /// except a visitor station while someone listens (the page shows it under Listening now only).</summary>
     public async Task<List<object>> List(IEnumerable<AudioStatus>? all)
     {
         await gate.WaitAsync();
         try
         {
-            return [.. stations.Values.Where(s => !s.Live && !s.Broadcast && !s.Hidden)
+            return [.. stations.Values.Where(s => !s.Live && !s.Broadcast
+                    && (!s.Hidden || s.Visitor is not null && StatusFor(s, all).Listeners > 0))
                 .OrderBy(s => s.Name, StringComparer.Ordinal)
                 .Select(s => InfoOf(s, StatusFor(s, all)))];
         }

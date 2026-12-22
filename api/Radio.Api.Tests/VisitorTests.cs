@@ -113,6 +113,18 @@ public sealed class VisitorTests : IDisposable
     }
 
     [Fact]
+    public async Task Listed_only_while_someone_listens()
+    {
+        var s = await WithPool();
+        var name = (await s.CreateVisitor(Post(), "1.1.1.1")).Name!;
+        Assert.DoesNotContain(name, JsonSerializer.Serialize(await s.List(Listening(name, 0)), Json.Options));
+        var listed = JsonSerializer.Serialize(await s.List(Listening(name, 1)), Json.Options);
+        Assert.Contains($"\"name\":\"{name}\"", listed);
+        Assert.Contains("\"visitor\":true", listed);
+        Assert.DoesNotContain("\"name\":\"pool\"", listed);   // other hidden stations stay off
+    }
+
+    [Fact]
     public async Task Unknown_artist_is_refused()
     {
         var s = await WithPool();
