@@ -97,6 +97,11 @@ app.MapGet("/stations", async (StationStore store, IAudio audio) =>
 app.MapGet("/nowplaying/{name}", async (string name, StationStore store, IAudio audio) =>
     await store.Info(name, await audio.Status()) is { } info ? Json(info) : Message(404, "no such station"));
 
+// GET /history/<name>: the last 100 songs the station started, newest first:
+// [{"at", "title", "artist", "album", "listeners"}]. Not shown on the page.
+app.MapGet("/history/{name}", async (string name, StationStore store) =>
+    await store.History(name) is { } h ? Json(h) : Message(404, "no such station"));
+
 // POST /vote/<name>  {"session": "<random id per browser session>", "track": "<info.track>",
 //                     "vote": "up" | "down"}. One vote per session per song; no token, by design.
 app.MapPost("/vote/{name}", async (string name, HttpRequest req, StationStore store, IAudio audio) =>

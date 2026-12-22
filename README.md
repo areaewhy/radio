@@ -47,6 +47,7 @@ Dashed: optional extras (live broadcast, jellytune live clock). A station that u
 | `DELETE /playlist/<name>` | delete a station: stops it and removes its files (same token) |
 | `POST /vote/<name>` | thumbs up/down on the current song (`{"session", "track", "vote"}`; no token) |
 | `/autoskipped/<name>` | recordings the station now always passes over |
+| `/history/<name>` | the last 100 songs it started, newest first: `[{at, title, artist, album, listeners}]` (not on the page) |
 | `/broadcast/<name>` | browser page that sends your audio to a broadcast station |
 | `/live/<name>` | source mount of a broadcast station (WebSocket or Icecast; password = token) |
 

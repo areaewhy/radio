@@ -45,6 +45,8 @@ public sealed class Station
     public bool Counted { get; set; }
     /// <summary>Set = a mix station: owns no tracks, picks from other stations (see Mix.cs).</summary>
     public MixState? Mix { get; set; }
+    /// <summary>The last songs started, oldest first (saved as name.history.json).</summary>
+    public List<Played> History { get; } = [];
 
     // A live client's clock (jellytune), from POST /playlist/name/sync or position/playing on
     // POST /playlist. In memory only. Synced = false: none sent yet, so none of it applies.
@@ -107,7 +109,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         Directory.CreateDirectory(dir);
         foreach (var f in Directory.GetFiles(dir, "*.json").Order())
         {
-            if (f.EndsWith(".stats.json", StringComparison.Ordinal)) continue;
+            if (f.EndsWith(".stats.json", StringComparison.Ordinal) || f.EndsWith(".history.json", StringComparison.Ordinal)) continue;
             try
             {
                 var text = File.ReadAllText(f);
@@ -123,6 +125,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                     Playing = File.Exists(FilePath(p.Name, ".playing")) ? ReadInt(FilePath(p.Name, ".playing")) : -1,
                 };
                 foreach (var st in ReadStats(FilePath(p.Name, ".stats.json"))) s.Stats[st.Url] = st;
+                s.History.AddRange(ReadList<Played>(FilePath(p.Name, ".history.json")));
                 stations[s.Name] = s;
                 log.LogInformation("Station {Name}: {Count} tracks{Kind}", s.Name, s.Tracks.Count,
                     s.Broadcast ? " (broadcast)" : s.Live ? " (live)" : "");
@@ -137,9 +140,11 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     static int ReadInt(string f) =>
         File.Exists(f) && int.TryParse(File.ReadAllText(f).Trim(), out var n) ? n : 0;
 
-    static List<Stat> ReadStats(string f)
+    static List<Stat> ReadStats(string f) => ReadList<Stat>(f);
+
+    static List<T> ReadList<T>(string f)
     {
-        try { return File.Exists(f) ? JsonSerializer.Deserialize<List<Stat>>(File.ReadAllText(f), Json.Options) ?? [] : []; }
+        try { return File.Exists(f) ? JsonSerializer.Deserialize<List<T>>(File.ReadAllText(f), Json.Options) ?? [] : []; }
         catch (JsonException) { return []; }
     }
 
@@ -593,6 +598,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             s.Ups.Clear();
             s.Counted = listeners > 0;
             if (s.Counted) Bump(s, url, 1, 0, 0);   // a mix routes this to the source station
+            if (url != "") AddHistory(s, url, listeners);
             // Remember which track is really on: the handed-out one nearest behind the
             // read-ahead cursor (a playlist may list the same URL twice).
             if (!s.Live && !s.Broadcast && s.Tracks.Count > 0)
@@ -627,6 +633,26 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     // Add to a recording's counts (live stations keep none: their URLs may carry credentials).
     // A mix keeps no stats of its own: they land on the station the track came from
     // (unknown source, e.g. after a restart: no bump).
+    public const int HistoryMax = 100;
+
+    void AddHistory(Station s, string url, int listeners)
+    {
+        // A mix's track lives on its source station; a live one may be on its fallback.
+        var src = s.Mix is null ? s : StatsOwner(s, url);
+        var t = src?.Tracks.FirstOrDefault(x => x.Url == url) ?? src?.Fallback.FirstOrDefault(x => x.Url == url);
+        s.History.Add(new(time.GetUtcNow(), t?.Title ?? "", t?.Artist ?? "", t?.Album ?? "", listeners));
+        if (s.History.Count > HistoryMax) s.History.RemoveRange(0, s.History.Count - HistoryMax);
+        WriteFile(FilePath(s.Name, ".history.json"), JsonSerializer.Serialize(s.History, Json.Options));
+    }
+
+    /// <summary>GET /history/name: the last songs started, newest first; null = no such station.</summary>
+    public async Task<List<Played>?> History(string name)
+    {
+        await gate.WaitAsync();
+        try { return stations.TryGetValue(name, out var s) ? [.. Enumerable.Reverse(s.History)] : null; }
+        finally { gate.Release(); }
+    }
+
     void Bump(Station s, string url, int dp, int ds, int du)
     {
         if (s.Mix is not null)
@@ -1037,7 +1063,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         try
         {
             if (!stations.Remove(name)) return false;
-            foreach (var ext in new[] { ".json", ".pos", ".playing", ".stats.json", ".merged" })
+            foreach (var ext in new[] { ".json", ".pos", ".playing", ".stats.json", ".history.json", ".merged" })
             {
                 try { File.Delete(FilePath(name, ext)); }
                 catch (Exception e) { log.LogWarning("Can't delete {Name}{Ext}: {Message}", name, ext, e.Message); }

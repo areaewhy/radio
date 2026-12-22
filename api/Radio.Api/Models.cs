@@ -25,6 +25,9 @@ public sealed class Stat
 
 public sealed record TitleArtist(string Title, string Artist);
 
+/// <summary>One song a station started (GET /history/name). Listeners = how many heard its start.</summary>
+public sealed record Played(DateTimeOffset At, string Title, string Artist, string Album, int Listeners);
+
 public sealed record AudioNow(string Url, string Title, string Artist, string Album);
 
 /// <summary>What the audio engine reports for one station (GET /internal/status).</summary>

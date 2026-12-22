@@ -515,10 +515,46 @@ public sealed class MixTests : IDisposable
         Assert.False(await s.Exists("stage"));
         var r = NewStore();   // what was saved
         Assert.Equal(["keep", "new1", "new2"], JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "pool.json")))
-            .RootElement.GetProperty("tracks").EnumerateArray().Select(t => t.GetProperty("title").GetString()).ToArray());
+            .RootElement.GetProperty("tracks").EnumerateArray().Select(t => t.GetProperty("title").GetString() ?? "").ToArray());
         Assert.Contains("\"plays\":1", File.ReadAllText(Path.Combine(dir, "pool.stats.json")));   // stats kept
         Assert.DoesNotContain(await r.List(null), o => JsonSerializer.Serialize(o).Contains("\"name\":\"pool\""));   // still hidden
         Assert.Equal(3, (await Draw(r, "m", 30)).Distinct().Count());   // the mix sees the new list
+    }
+
+    [Fact]
+    public async Task History_lists_started_songs_newest_first_capped_and_kept()
+    {
+        var s = NewStore();
+        await s.Upsert(Src("pool", T("a", "A", "show1"), T("b", "B", "show2")) with { Hidden = true });
+        await s.Upsert(Mix("m", Spec(["pool"])));
+        var first = (await s.Next("m"))!;
+        await s.Started("m", first.Url, 2);
+        await s.Started("m", first.Url, 2);   // the same start reported twice: one entry
+        await s.Started("m", "", 1);          // nothing on: no entry
+        var h = (await s.History("m"))!;
+        Assert.Single(h);
+        Assert.Equal((first.Title, first.Artist, first.Album, 2), (h[0].Title, h[0].Artist, h[0].Album, h[0].Listeners));
+        Assert.NotEqual("", h[0].Artist);   // looked up on the source station
+        Assert.Empty((await s.History("pool"))!);   // the pool didn't play it
+        Assert.Null(await s.History("nope"));
+
+        for (int i = 0; i < StationStore.HistoryMax + 5; i++)
+        {
+            await s.Started("pool", "https://x/a.mp3", 0);
+            await s.Started("pool", "https://x/b.mp3", 0);
+        }
+        h = (await s.History("pool"))!;
+        Assert.Equal(StationStore.HistoryMax, h.Count);
+        Assert.Equal("b", h[0].Title);   // newest first
+        Assert.True(h[0].At >= h[^1].At);
+
+        var r = NewStore();   // kept across a restart, and not read as a station
+        Assert.Equal(StationStore.HistoryMax, (await r.History("pool"))!.Count);
+        Assert.Single((await r.History("m"))!);
+        Assert.False(await r.Exists("pool.history"));
+        Assert.False(await r.Exists("main"));   // a bare array would load as station "main"
+        await r.Delete("m");
+        Assert.False(File.Exists(Path.Combine(dir, "m.history.json")));
     }
 
     [Fact]

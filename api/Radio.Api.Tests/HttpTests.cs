@@ -162,6 +162,8 @@ public sealed class HttpTests : IDisposable
 
         Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/nowplaying/rock")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync("/nowplaying/nope")).StatusCode);
+        Assert.Equal(JsonValueKind.Array, (await c.GetFromJsonAsync<JsonElement>("/history/rock")).ValueKind);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync("/history/nope")).StatusCode);
     }
 
     [Fact]
