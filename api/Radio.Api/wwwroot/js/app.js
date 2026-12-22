@@ -313,7 +313,7 @@ function Player({ name }) {
     <h1>${name}</h1><p class="title">No such station</p></main>`;
   const title = m?.title || (m ? (m.broadcast ? (m.on_air ? 'On air' : 'Off air') : m.listeners ? 'Loading…' : 'Tune in to start') : ' ');
   return html`<main class="player" style=${{ '--c': m?.color || '#8AFB17' }}>
-    ${!m?.hidden && html`<${Link} class="back" href="/">← all stations<//>`}
+    <${Link} class="back" href="/">← all stations<//>
     <h1>${name}</h1>
     ${m?.visitor && html`<p class="desc">${describe(m, false)}</p>`}
     <p class="title" aria-live="polite">${wait ? html`${wait}<${Dots} />` : title}</p>
