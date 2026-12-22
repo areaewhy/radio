@@ -31,6 +31,7 @@
   .card .name { font-weight: 650; font-size: 1.1rem; overflow-wrap: anywhere; }
   .now { opacity: .65; font-size: .88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .card .meta { grid-column: 2; opacity: .5; font-size: .8rem; }
+  .card .desc { font-size: .8rem; color: var(--c); opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .empty { opacity: .6; }
   /* Listening now: bigger cards, a pulsing dot and the listener count. */
   #live ul { grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); }
@@ -96,6 +97,7 @@
   .player > * { max-width: 32rem; }
   .player a.back { position: absolute; top: 1rem; left: 1rem; color: inherit; opacity: .6; text-decoration: none; }
   .player h1 { font-size: .9rem; letter-spacing: .25em; text-transform: uppercase; color: var(--c); margin: 0 0 1.5rem; }
+  .player .desc { margin: -1rem 0 1rem; font-size: .9rem; opacity: .75; }
   .player .title { font-size: 1.7rem; font-weight: 650; margin: .5rem 0 .25rem; }
   .player .artist { opacity: .75; margin: 0 0 1.25rem; min-height: 1.2em; }
   .progress { margin: 0 auto 2rem; width: min(22rem, 80vw); }

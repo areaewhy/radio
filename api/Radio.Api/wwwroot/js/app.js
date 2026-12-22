@@ -10,6 +10,15 @@ import { MODES, savedMode, mountViz } from './viz.js';
 const html = htm.bind(h);
 const label = t => t && t.title ? [t.title, t.artist].filter(Boolean).join(' — ') : '';
 const fmt = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+// What a visitor station plays: "Rush, Yes · up to 1980". short: two artists, then "+N more".
+function describe(s, short) {
+  if (!s?.visitor || !s.mix) return '';
+  const a = s.mix.artists || [];
+  const who = short && a.length > 2 ? `${a.slice(0, 2).join(', ')} +${a.length - 2} more` : a.join(', ');
+  const lo = s.mix.min_year, hi = s.mix.max_year;
+  const when = lo && hi ? (lo === hi ? `${lo}` : `${lo}–${hi}`) : lo ? `from ${lo}` : hi ? `up to ${hi}` : '';
+  return [who, when].filter(Boolean).join(' · ');
+}
 
 // ---- routing ---------------------------------------------------------------------
 function go(path) {
@@ -143,7 +152,7 @@ function Card({ s, busy }) {
     : s.tracks.toLocaleString() + ' tracks' + (s.listeners ? ' · ' + s.listeners + ' listening' : '');
   return html`<li><${Link} href=${'/listen/' + encodeURIComponent(s.name)} class="card" style=${{ '--c': s.color }}>
     <span class="dot"></span>
-    <div class="mid"><div class="name">${s.name}</div><div class="now">${label(s) || 'Idle'}</div></div>
+    <div class="mid"><div class="name">${s.name}</div>${s.visitor && html`<div class="desc">${describe(s, true)}</div>`}<div class="now">${label(s) || 'Idle'}</div></div>
     <div class="meta">${meta}</div>
   <//></li>`;
 }
@@ -304,6 +313,7 @@ function Player({ name }) {
   return html`<main class="player" style=${{ '--c': m?.color || '#8AFB17' }}>
     ${!m?.hidden && html`<${Link} class="back" href="/">← all stations<//>`}
     <h1>${name}</h1>
+    ${m?.visitor && html`<p class="desc">${describe(m, false)}</p>`}
     <p class="title" aria-live="polite">${wait ? html`${wait}<${Dots} />` : title}</p>
     <p class="artist">${[m?.artist, m?.album].filter(Boolean).join(' — ')}</p>
     <div class="progress" aria-hidden="true" style=${{ visibility: p ? 'visible' : 'hidden' }}>
