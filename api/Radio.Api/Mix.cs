@@ -16,33 +16,34 @@ public sealed record MixSpec(
 
 public static partial class MixYear
 {
-    [GeneratedRegex(@"-\d{1,2}-\d{1,2}-(\d{2})$")] private static partial Regex TrailingRx();
+    // Month-day-year anywhere; the last one wins: "London-05-24-75", "Berkeley-04-29-76-FULL", "MSG-01-18-2003".
+    [GeneratedRegex(@"(?<!\d)(\d{1,2})-(\d{1,2})-(\d{4}|\d{2})(?!\d)", RegexOptions.RightToLeft)] private static partial Regex DateRx();
     [GeneratedRegex(@"^(\d{4})(?!\d)")] private static partial Regex Leading4Rx();
     [GeneratedRegex(@"^(\d{2})(?:\s|s)")] private static partial Regex Leading2Rx();
 
-    /// <summary>Year of a recording from its album title: "London-05-24-75" -> 1975,
-    /// "1971 Demos" -> 1971, "73 Soundboards" / "70s Demos" -> 1973 / 1970. null = unknown.</summary>
+    /// <summary>Year of a recording from its album title: "London-05-24-75", "Berkeley-04-29-76-FULL" -> 1975 /
+    /// 1976, "1971 Demos" -> 1971, "73 Soundboards" / "70s Demos" -> 1973 / 1970. null = unknown.</summary>
     public static int? FromAlbum(string? album)
     {
         if (string.IsNullOrEmpty(album)) return null;
-        if (TrailingRx().Match(album) is { Success: true } t) return TwoDigit(t.Groups[1].Value);
+        if (DateRx().Match(album) is { Success: true } t) return Year(t.Groups[3].Value);
         if (Leading4Rx().Match(album) is { Success: true } f) return int.Parse(f.Groups[1].Value);
         if (Leading2Rx().Match(album) is { Success: true } l) return TwoDigit(l.Groups[1].Value);
         return null;
     }
-
-    [GeneratedRegex(@"-(\d{1,2})-(\d{1,2})-(\d{2})$")] private static partial Regex TrailingDateRx();
 
     /// <summary>A show's date from its album title, as far as it says: "London-05-24-75" -> "1975-05-24",
     /// "1971 Demos" -> "1971", nothing -> null. Same years as FromAlbum.</summary>
     public static string? DateFromAlbum(string? album)
     {
         if (string.IsNullOrEmpty(album)) return null;
-        if (TrailingDateRx().Match(album) is { Success: true } m
+        if (DateRx().Match(album) is { Success: true } m
             && int.Parse(m.Groups[1].Value) is var mo and >= 1 and <= 12 && int.Parse(m.Groups[2].Value) is var d and >= 1 and <= 31)
-            return $"{TwoDigit(m.Groups[3].Value)}-{mo:00}-{d:00}";
+            return $"{Year(m.Groups[3].Value)}-{mo:00}-{d:00}";
         return FromAlbum(album)?.ToString();
     }
+
+    static int Year(string y) => y.Length == 4 ? int.Parse(y) : TwoDigit(y);
 
     static int TwoDigit(string yy) { var n = int.Parse(yy); return n >= 50 ? 1900 + n : 2000 + n; }
 }

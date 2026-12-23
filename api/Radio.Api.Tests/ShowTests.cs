@@ -174,6 +174,10 @@ public sealed class ShowTests : IDisposable
     [InlineData("1971 Demos", "1971")]
     [InlineData("Paris-13-40-78", "1978")]   // not a month/day: the year alone
     [InlineData("Rehearsals", null)]
+    [InlineData("Berkeley-04-29-76-FULL", "1976-04-29")]          // something after the date
+    [InlineData("Akron-03-20-98-Second Show", "1998-03-20")]
+    [InlineData("Fillmore East10-22-69", "1969-10-22")]
+    [InlineData("MSG-01-18-2003", "2003-01-18")]                   // 4-digit year
     public void Show_dates_come_from_the_name(string album, string? date) => Assert.Equal(date, MixYear.DateFromAlbum(album));
 
     [Fact]
