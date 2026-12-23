@@ -71,6 +71,23 @@ public sealed class ShowTests : IDisposable
     }
 
     [Fact]
+    public async Task Random_show_picks_any_show_of_the_artist_and_starts_nothing()
+    {
+        var s = await WithPool();
+        var seen = new HashSet<string>();
+        for (int i = 0; i < 200; i++) seen.Add((await s.RandomShow(null)).Show!.Album);
+        Assert.Equal(3, seen.Count);   // every show turns up
+        seen.Clear();
+        for (int i = 0; i < 100; i++) seen.Add((await s.RandomShow("RUSH")).Show!.Album);
+        Assert.Equal(["Charlotte-11-22-26", "Toronto-05-03-81"], seen.Order());
+        Assert.Equal((false, null), await s.RandomShow("nobody"));
+        var off = NewStore();
+        off.Visitors = new VisitorRules(Pool: "");
+        Assert.True((await off.RandomShow(null)).Off);   // no pool: off
+        Assert.Equal(["ensure pool False"], audio.Calls);   // looking plays nothing (that one made the pool)
+    }
+
+    [Fact]
     public async Task A_show_plays_once_in_order_and_starts_again_when_reopened_after_it_ended()
     {
         var s = await WithPool();

@@ -73,6 +73,20 @@ public sealed partial class StationStore
         finally { gate.Release(); }
     }
 
+    /// <summary>GET /shows/random[?artist=]: any one show (of that artist), to look at before playing it.
+    /// Off = no pool; Show = null when the artist has none.</summary>
+    public async Task<(bool Off, ShowEntry? Show)> RandomShow(string? artist)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (ShowList() is not { } all) return (true, null);
+            var from = artist is null ? all : [.. all.Where(e => Same(e.Artist, artist))];
+            return (false, from.Count == 0 ? null : from[Random.Shared.Next(from.Count)]);
+        }
+        finally { gate.Release(); }
+    }
+
     /// <summary>POST /show: the show's station, shared by everyone who opens it. Playing: you join it
     /// where it is (200). Ended: back to its first song for everyone (200). None yet: made (201), named
     /// by the show so a reopened show gets its old name back when it's free.</summary>

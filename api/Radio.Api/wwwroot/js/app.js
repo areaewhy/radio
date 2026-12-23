@@ -176,7 +176,6 @@ function StationList() {
       <h2><span class="pulse"></span>Listening now</h2>
       <ul>${busy.map(s => html`<${Card} key=${s.name} s=${s} busy />`)}</ul>
     </section>`}
-    <${Recent} />
     ${mixes.length > 0 && html`<section id="mixes">
       <h2>Mix stations</h2>
       <ul>${mixes.map(s => html`<${Card} key=${s.name} s=${s} />`)}</ul>
@@ -187,6 +186,7 @@ function StationList() {
         : plain.length ? plain.map(s => html`<${Card} key=${s.name} s=${s} />`)
         : html`<li class="empty">No stations yet.</li>`}</ul>
     </section>
+    <${Recent} />
   </main>`;
 }
 
@@ -228,6 +228,23 @@ function Recent() {
     ${shown.length < list.length && html`<p class="more"><button type="button" onClick=${() => setAll(true)}>More</button></p>`}
   </section>`;
 }
+// One show picked at random to look at; Next picks another, Play opens it. Nothing plays until then.
+function RandomShow({ artist }) {
+  const [n, setN] = useState(0);
+  const got = useJson('/shows/random' + (artist ? '?artist=' + encodeURIComponent(artist) : '') + (n ? (artist ? '&' : '?') + 'n=' + n : ''));
+  const last = useRef(null);
+  if (got?.album) last.current = got;   // keep the last one on screen while the next loads
+  const e = last.current;
+  if (!e) return null;
+  return html`<div class="random">
+    <span class="label">${artist ? 'Random ' + artist + ' show' : 'Random show'}</span>
+    <div class="what"><span class="artist">${e.artist}</span><span class="album">${e.album}</span><span class="n">${e.tracks} tracks</span></div>
+    <div class="acts">
+      <${Link} class="play" href=${showPath(e.artist, e.album)}>Play<//>
+      <button type="button" onClick=${() => setN(x => x + 1)}>Next</button>
+    </div>
+  </div>`;
+}
 function ShowBrowser() {
   const artists = useJson('/visitor/artists');
   const [q, setQ] = useState(''), [artist, setArtist] = useState('');
@@ -238,6 +255,7 @@ function ShowBrowser() {
     <h1>Play a show</h1>
     <p class="intro">Pick an artist, then a show: it plays start to finish, then stops. Anyone who opens
       the same show hears it with you.</p>
+    <${RandomShow} artist=${artist} />
     ${artist ? html`<div class="chips"><button type="button" class="chip" aria-label=${'Back to all artists'}
         onClick=${() => setArtist('')}>${artist} ×</button></div>
       ${shows === null ? html`<p class="empty">Loading…</p>` : html`<${ShowRows} list=${shows} />`}`

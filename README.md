@@ -219,6 +219,8 @@ pool, so they are shared with every mix drawn from it.
 - Newest and play order come from the pool's order: radio-refresh uploads it newest show first, each
   show's tracks in the maintainer's list order. Nothing else needs to keep shows.
 - `GET /shows/recent`, `GET /shows/list?artist=<name>`: `[{artist, album, tracks}]`, newest first.
+- `GET /shows/random[?artist=<name>]`: one show at random `{artist, album, tracks}`, nothing plays. `/shows`
+  shows one (of the picked artist, if any) with Play and Next.
 - `POST /show {"artist", "album"}` (no token) -> `{name}`: 201 made, 200 joined or restarted.
 - Limits (env): `SHOW_MAX` alive (default 20, separate from visitor stations), `SHOW_PER_IP_HOUR`
   new show stations per IP per hour (default 10).

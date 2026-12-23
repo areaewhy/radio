@@ -131,6 +131,15 @@ app.MapGet("/shows/list", async (string? artist, StationStore store) =>
     artist is not { Length: > 0 } ? Message(400, "artist is required")
     : await store.Shows(artist) is { } l ? Json(l) : Message(503, "shows are off"));
 
+// GET /shows/random[?artist=<name>]: one show picked at random {artist, album, tracks}; nothing plays.
+app.MapGet("/shows/random", async (string? artist, StationStore store) =>
+    await store.RandomShow(artist is { Length: > 0 } ? artist : null) switch
+    {
+        (true, _) => Message(503, "shows are off"),
+        (_, { } e) => Json(e),
+        _ => Message(404, "no shows for " + artist),
+    });
+
 // POST /show  {"artist", "album"} -> {name}: the show's station, shared and in sync; 201 made,
 // 200 joined (or, if it had ended, started again from the top). Deleted when nobody listens.
 app.MapPost("/show", async (HttpContext ctx, StationStore store) =>
