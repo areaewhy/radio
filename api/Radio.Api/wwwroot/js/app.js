@@ -164,11 +164,11 @@ function StationList() {
   const busy = (stations || []).filter(s => s.listeners > 0)
     .sort((a, b) => b.listeners - a.listeners || a.name.localeCompare(b.name));
   // Visitor stations come in only while someone listens: Listening now, never the lists below.
-  // A mix of one artist (a band station drawn from the pool) is listed with the plain stations.
-  const blend = s => s.mix && !(s.mix.artists?.length === 1);
+  // Band stations = one artist (a mix of the pool filtered to that band); everything else is a mix station.
+  const band = s => s.mix?.artists?.length === 1;
   // Visitor and show stations come in only while someone listens, under Listening now.
   const own = s => s.visitor || s.show;
-  const mixes = (stations || []).filter(s => blend(s) && !own(s)), plain = (stations || []).filter(s => !blend(s) && !own(s));
+  const mixes = (stations || []).filter(s => !band(s) && !own(s)), plain = (stations || []).filter(s => band(s) && !own(s));
   return html`<main class="list">
     <h1>Radio</h1>
     <p class="makeit"><${Link} href="/make">Make your own station →<//> <${Link} href="/shows">Play a show →<//></p>
@@ -181,7 +181,7 @@ function StationList() {
       <ul>${mixes.map(s => html`<${Card} key=${s.name} s=${s} />`)}</ul>
     </section>`}
     <section id="all">
-      <h2>All stations</h2>
+      <h2>Band stations</h2>
       <ul>${stations === null ? html`<li class="empty">Loading…</li>`
         : plain.length ? plain.map(s => html`<${Card} key=${s.name} s=${s} />`)
         : html`<li class="empty">No stations yet.</li>`}</ul>
@@ -260,7 +260,7 @@ function ShowBrowser() {
   const shows = useJson(artist ? '/shows/list?artist=' + encodeURIComponent(artist) : '');
   const shown = (artists || []).filter(a => a.name.toLowerCase().includes(q.trim().toLowerCase()));
   return html`<main class="list builder">
-    <${Link} class="back" href="/">← all stations<//>
+    <${Link} class="back" href="/">← home<//>
     <h1>Play a show</h1>
     <p class="intro">Pick an artist, then a show: it plays start to finish, then stops. Anyone who opens
       the same show hears it with you.</p>
@@ -282,7 +282,7 @@ function ShowPage({ artist, album }) {
   useEffect(() => { openShow(artist, album).then(setName, e => setErr(e.message)); }, [artist, album]);
   if (name) return html`<${Player} key=${name} name=${name} />`;
   return html`<main class="player">
-    <${Link} class="back" href="/">← all stations<//>
+    <${Link} class="back" href="/">← home<//>
     <h1>${artist}</h1><p class="desc">${album}</p>
     <p class="title">${err || 'Loading…'}</p>
   </main>`;
@@ -325,7 +325,7 @@ function Builder() {
     finally { setBusy(false); }
   }
   return html`<main class="list builder">
-    <${Link} class="back" href="/">← all stations<//>
+    <${Link} class="back" href="/">← home<//>
     <h1>Make a station</h1>
     <p class="intro">Pick artists; your station plays a random mix of their shows. It's unlisted: share the
       link to let someone listen. While someone is listening it also shows under Listening now. It goes
@@ -412,12 +412,12 @@ function Player({ name }) {
   const tunedHere = eng.wanted && eng.station === name;
   const p = useSongPos(m);
   const wait = waiting(m, eng, name);
-  if (m?.missing) return html`<main class="player"><${Link} class="back" href="/">← all stations<//>
+  if (m?.missing) return html`<main class="player"><${Link} class="back" href="/">← home<//>
     <h1>${name}</h1><p class="title">No such station</p></main>`;
   const ended = !!m?.show?.ended;
   const title = ended ? 'Show ended' : m?.title || (m ? (m.broadcast ? (m.on_air ? 'On air' : 'Off air') : m.listeners ? 'Loading…' : 'Tune in to start') : ' ');
   return html`<main class="player" style=${{ '--c': m?.color || '#8AFB17' }}>
-    <${Link} class="back" href="/">← all stations<//>
+    <${Link} class="back" href="/">← home<//>
     <h1>${m?.show ? m.show.artist : name}</h1>
     ${m?.visitor && html`<p class="desc">${describe(m, false)}</p>`}
     ${m?.show && html`<p class="desc">${m.show.album}</p>`}

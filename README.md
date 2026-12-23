@@ -36,7 +36,7 @@ Dashed: optional extras (live broadcast, jellytune live clock). A station that u
 
 | Path | What |
 |---|---|
-| `/` | station list (listening now, then all stations A-Z) |
+| `/` | home: Listening now, Mix stations, Band stations (one artist each, A-Z), Recently posted shows |
 | `/listen/<name>` | player page for one station, in its color |
 | `/stream/<name>` | 128 kbps MP3 stream |
 | `/nowplaying/<name>` | `{name, color, tracks, listeners, title, artist, album, elapsed, duration, track, previous, upcoming, ...}` |
@@ -175,10 +175,11 @@ python playlist.py push https://radio.example.com --mix classic.json --name clas
   (`POST /playlist/<pool>/stats-from/<station>`, matched by URL without scheme, `www.` or escaping; once
   per pair unless `?again=1`), deletes the playlist and creates the mix with the same name and color.
   Listeners drop for a moment. Stats are then shared: a recording auto-skipped anywhere is skipped everywhere.
-  The page lists a mix of exactly one artist with the plain stations, not under Mix stations.
+  The page lists a mix of exactly one artist under Band stations; every other station is a Mix station.
 - **Hidden source**: push a playlist with `"hidden": true` (`playlist.py push ... --hidden`) to keep it
-  off `/stations` and out of every mix that doesn't name it. Example: `random-andymp3` = a mix of
-  the hidden `andymp3-all`, so `random-everything` stays one pick per band.
+  off `/stations` and out of every mix that doesn't name it. Example: `shuffle-all` = a mix of the
+  hidden `andymp3-all` (every artist), and `shuffle-stations` = the same pool filtered to the band
+  stations' artists, each equally likely.
 - **Refreshing a big source in one step**: upload the new list in chunks to a hidden staging playlist
   (`POST /playlist`, then `/append`), then `POST /playlist/<pool>/tracks-from/<staging>`: the pool's
   tracks become the staging list's at once and the staging station is deleted. The pool keeps its stats,
