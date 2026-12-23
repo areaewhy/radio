@@ -435,7 +435,7 @@ function Player({ name }) {
     ${ended && html`<button type="button" class="tune again"
       onClick=${() => openShow(m.show.artist, m.show.album).catch(() => {}).then(() => pollNow(name))}>Play again</button>`}
     <button type="button" class=${'tune' + (tunedHere ? ' on' : '') + (wait ? ' busy' : '')}
-      onClick=${() => { if (tunedHere) return engine.stop(); engine.tune(name); pollNow(name); }}>
+      onClick=${() => tunedHere ? stopAll() : tuneTo(name, m?.show)}>
       ${tunedHere ? (eng.reconnecting ? 'Reconnecting…' : 'Stop') : 'Tune in'}</button>
     <div class="thumbrow"><${Thumbs} name=${name} m=${m} tunedHere=${tunedHere} /></div>
     <p class="history">${m?.can_skip && m.plays ? `played ${m.plays}× · skipped ${m.skips || 0}×` : ''}</p>
@@ -444,6 +444,47 @@ function Player({ name }) {
     <${Share} name=${name} path=${m?.show && showPath(m.show.artist, m.show.album)} />
     <${AutoSkipped} name=${name} track=${m?.track} />
   </main>`;
+}
+
+// ---- last station: a refresh stops the audio (browsers need a click to start it again), so the
+// mini player comes back paused with Resume. Kept a day; Stop forgets it. A show keeps its artist +
+// show so Resume can reopen it after its station was swept.
+const LAST = 'radioLast', LAST_MS = 24 * 3600e3;
+function remember(name, show) {
+  try { localStorage[LAST] = JSON.stringify({ name, show: show ? { artist: show.artist, album: show.album } : null, at: Date.now() }); } catch { }
+}
+function forget() { try { localStorage.removeItem(LAST); } catch { } }
+function recall() {
+  try {
+    const r = JSON.parse(localStorage[LAST] || 'null');
+    return r?.name && Date.now() - r.at < LAST_MS ? r : null;
+  } catch { return null; }
+}
+function tuneTo(name, show) { remember(name, show); engine.tune(name); pollNow(name); }
+function stopAll() { forget(); engine.stop(); }
+
+function ResumeBar({ r, onGone }) {
+  const m = useNowPlaying(r.name);
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState('');
+  const what = r.show ? r.show.artist + ' — ' + r.show.album : r.name;
+  const gone = !r.show && m?.missing;   // a made station that was swept can't come back (a show can)
+  async function resume() {
+    setBusy(true);
+    try {
+      // A show: reopen it (joins, or makes it again if it was swept). Anything else must still exist.
+      tuneTo(r.show ? await openShow(r.show.artist, r.show.album) : r.name, r.show);
+    } catch { setMsg('Could not resume'); }
+    finally { setBusy(false); }
+  }
+  const href = r.show ? showPath(r.show.artist, r.show.album) : '/listen/' + encodeURIComponent(r.name);
+  return html`<div class="mini paused" style=${{ '--c': m?.color || '#8AFB17' }} role="region" aria-label="Last station">
+    <${Link} class="mopen" href=${href} aria-label=${'Open ' + what}>
+      <span class="dot"></span>
+      <span class="mtext"><span class="name">${what}</span><span class="now">${gone ? 'This station has ended' : msg || (busy ? 'Resuming…' : 'Paused · ' + (label(m) || 'tap Resume'))}</span></span>
+    <//>
+    <button type="button" class="mclose" aria-label="Dismiss" onClick=${() => { forget(); onGone(); }}>×</button>
+    <button type="button" class="mstop" aria-label=${'Resume ' + what} disabled=${busy || gone} onClick=${resume}>▶</button>
+  </div>`;
 }
 
 // ---- mini player ---------------------------------------------------------------------------
@@ -460,7 +501,7 @@ function MiniBar({ name }) {
       <span class="mtext"><span class="name">${m?.show ? m.show.artist + ' — ' + m.show.album : name}</span><span class="now">${now}</span></span>
     <//>
     <${Thumbs} name=${name} m=${m} tunedHere=${true} />
-    <button type="button" class="mstop" aria-label="Stop" onClick=${() => engine.stop()}>■</button>
+    <button type="button" class="mstop" aria-label="Stop" onClick=${stopAll}>■</button>
   </div>`;
 }
 
@@ -481,14 +522,19 @@ function App() {
   const viewed = stationOf(path);
   const tuned = eng.wanted ? eng.station : '';
   const mini = tuned && tuned !== viewed;
-  useEffect(() => { document.body.classList.toggle('has-mini', !!mini); }, [mini]);
+  const [, bump] = useState(0);
+  // Nothing playing: the last station comes back paused, unless it's the one on screen.
+  const last = tuned ? null : recall();
+  const resume = last && last.name !== viewed && !(last.show && path === showPath(last.show.artist, last.show.album)) ? last : null;
+  useEffect(() => { document.body.classList.toggle('has-mini', !!(mini || resume)); }, [mini, resume]);
   useEffect(() => { if (!tuned) document.title = viewed || 'Radio'; }, [tuned, viewed]);
   return html`
     ${viewed ? html`<${Player} key=${viewed} name=${viewed} />` : path === '/make' ? html`<${Builder} />`
       : path === '/shows' ? html`<${ShowBrowser} />` : showOf(path) ? html`<${ShowPage} key=${path} ...${showOf(path)} />`
       : html`<${StationList} />`}
     ${tuned && html`<${TunedInfo} name=${tuned} path=${path} />`}
-    ${mini && html`<${MiniBar} name=${tuned} />`}`;
+    ${mini && html`<${MiniBar} name=${tuned} />`}
+    ${resume && html`<${ResumeBar} key=${resume.name} r=${resume} onGone=${() => bump(x => x + 1)} />`}`;
 }
 
 render(html`<${App} />`, document.getElementById('app'));
