@@ -31,6 +31,19 @@ public static partial class MixYear
         return null;
     }
 
+    [GeneratedRegex(@"-(\d{1,2})-(\d{1,2})-(\d{2})$")] private static partial Regex TrailingDateRx();
+
+    /// <summary>A show's date from its album title, as far as it says: "London-05-24-75" -> "1975-05-24",
+    /// "1971 Demos" -> "1971", nothing -> null. Same years as FromAlbum.</summary>
+    public static string? DateFromAlbum(string? album)
+    {
+        if (string.IsNullOrEmpty(album)) return null;
+        if (TrailingDateRx().Match(album) is { Success: true } m
+            && int.Parse(m.Groups[1].Value) is var mo and >= 1 and <= 12 && int.Parse(m.Groups[2].Value) is var d and >= 1 and <= 31)
+            return $"{TwoDigit(m.Groups[3].Value)}-{mo:00}-{d:00}";
+        return FromAlbum(album)?.ToString();
+    }
+
     static int TwoDigit(string yy) { var n = int.Parse(yy); return n >= 50 ? 1900 + n : 2000 + n; }
 }
 

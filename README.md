@@ -218,7 +218,9 @@ pool, so they are shared with every mix drawn from it.
 
 - Newest and play order come from the pool's order: radio-refresh uploads it newest show first, each
   show's tracks in the maintainer's list order. Nothing else needs to keep shows.
-- `GET /shows/recent`, `GET /shows/list?artist=<name>`: `[{artist, album, tracks}]`, newest first.
+- `GET /shows/recent`, `GET /shows/list?artist=<name>`: `[{artist, album, tracks, date}]`, newest added
+  first. `date` comes from the show's name (`"1975-05-24"`, `"1971"` or null). `/shows` sorts an artist's
+  shows by added or date, either way (undated shows last).
 - `GET /shows/random[?artist=<name>]`: one show at random `{artist, album, tracks}`, nothing plays. `/shows`
   shows one (of the picked artist, if any) with Play and Next.
 - `POST /show {"artist", "album"}` (no token) -> `{name}`: 201 made, 200 joined or restarted.

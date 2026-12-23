@@ -8,8 +8,10 @@ public sealed record ShowRules(int MaxAlive = 20, int PerIpPerHour = 10, double 
 /// <summary>Which show a show station plays. Saved with the station.</summary>
 public sealed record ShowInfo(DateTimeOffset Created, string Artist, string Album) : Swept(Created);
 
-/// <summary>One show in the pool: GET /shows/recent, GET /shows?artist=.</summary>
-public sealed record ShowEntry(string Artist, string Album, int Tracks);
+/// <summary>One show in the pool: GET /shows/recent, /shows/list, /shows/random. Date: from its name,
+/// "2026-11-22" ("Charlotte-11-22-26"), "1971" ("1971 Demos"), or null; the order they come in is
+/// the order they were added (newest first).</summary>
+public sealed record ShowEntry(string Artist, string Album, int Tracks, string? Date);
 
 /// <summary>POST /show body: {"artist", "album"}, exactly as /shows lists them (case ignored).</summary>
 public sealed record ShowPost(string Artist, string Album);
@@ -55,7 +57,7 @@ public sealed partial class StationStore
             if (string.IsNullOrWhiteSpace(t.Artist) || string.IsNullOrWhiteSpace(t.Album)) continue;
             var k = (t.Artist.ToLowerInvariant(), t.Album.ToLowerInvariant());
             if (at.TryGetValue(k, out var i)) list[i] = list[i] with { Tracks = list[i].Tracks + 1 };
-            else { at[k] = list.Count; list.Add(new(t.Artist, t.Album, 1)); }
+            else { at[k] = list.Count; list.Add(new(t.Artist, t.Album, 1, MixYear.DateFromAlbum(t.Album))); }
         }
         showCache = (pool.Tracks, list);
         return list;

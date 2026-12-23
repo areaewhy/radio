@@ -60,6 +60,7 @@ public sealed class ShowTests : IDisposable
         var recent = (await s.Shows(null))!;
         Assert.Equal(["Charlotte-11-22-26", "Albany-11-18-96", "Toronto-05-03-81"], recent.Select(e => e.Album));
         Assert.Equal([3, 1, 2], recent.Select(e => e.Tracks));
+        Assert.Equal(["2026-11-22", "1996-11-18", "1981-05-03"], recent.Select(e => e.Date));
         Assert.Equal(["Charlotte-11-22-26", "Toronto-05-03-81"], (await s.Shows("rush"))!.Select(e => e.Album));
         Assert.Empty((await s.Shows("nobody"))!);
 
@@ -166,6 +167,14 @@ public sealed class ShowTests : IDisposable
         Assert.Equal(201, (await s.OpenShow(new("Rush", "Toronto-05-03-81"), "2.2.2.2")).Code);
         Assert.Equal(201, (await s.CreateVisitor(new VisitorPost("session-0001", ["Rush"], null, null), "2.2.2.2")).Code);   // visitor cap is separate
     }
+
+    [Theory]
+    [InlineData("Charlotte-11-22-26", "2026-11-22")]
+    [InlineData("London-5-4-75", "1975-05-04")]
+    [InlineData("1971 Demos", "1971")]
+    [InlineData("Paris-13-40-78", "1978")]   // not a month/day: the year alone
+    [InlineData("Rehearsals", null)]
+    public void Show_dates_come_from_the_name(string album, string? date) => Assert.Equal(date, MixYear.DateFromAlbum(album));
 
     [Fact]
     public void Show_names_are_stable_and_valid()

@@ -228,6 +228,15 @@ function Recent() {
     ${shown.length < list.length && html`<p class="more"><button type="button" onClick=${() => setAll(true)}>More</button></p>`}
   </section>`;
 }
+// An artist's shows come newest added first; date = from the show's name ("1975-05-24", "1971" or none).
+const SORTS = [['added-desc', 'Newest added'], ['added-asc', 'Oldest added'], ['date-desc', 'Newest date'], ['date-asc', 'Oldest date']];
+function sortShows(list, how) {
+  if (how === 'added-desc') return list;
+  if (how === 'added-asc') return [...list].reverse();
+  const dir = how === 'date-asc' ? 1 : -1;   // undated shows last either way; ties keep the added order
+  return [...list].sort((a, b) => !a.date || !b.date ? (!a.date) - (!b.date) : dir * (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
 // One show picked at random to look at; Next picks another, Play opens it. Nothing plays until then.
 function RandomShow({ artist }) {
   const [n, setN] = useState(0);
@@ -247,7 +256,7 @@ function RandomShow({ artist }) {
 }
 function ShowBrowser() {
   const artists = useJson('/visitor/artists');
-  const [q, setQ] = useState(''), [artist, setArtist] = useState('');
+  const [q, setQ] = useState(''), [artist, setArtist] = useState(''), [sort, setSort] = useState('added-desc');
   const shows = useJson(artist ? '/shows/list?artist=' + encodeURIComponent(artist) : '');
   const shown = (artists || []).filter(a => a.name.toLowerCase().includes(q.trim().toLowerCase()));
   return html`<main class="list builder">
@@ -256,9 +265,11 @@ function ShowBrowser() {
     <p class="intro">Pick an artist, then a show: it plays start to finish, then stops. Anyone who opens
       the same show hears it with you.</p>
     <${RandomShow} artist=${artist} />
-    ${artist ? html`<div class="chips"><button type="button" class="chip" aria-label=${'Back to all artists'}
+    ${artist ? html`<div class="showbar"><div class="chips"><button type="button" class="chip" aria-label=${'Back to all artists'}
         onClick=${() => setArtist('')}>${artist} ×</button></div>
-      ${shows === null ? html`<p class="empty">Loading…</p>` : html`<${ShowRows} list=${shows} />`}`
+        <label class="sort">Sort <select value=${sort} onChange=${e => setSort(e.target.value)}>
+          ${SORTS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select></label></div>
+      ${shows === null ? html`<p class="empty">Loading…</p>` : html`<${ShowRows} list=${sortShows(shows, sort)} />`}`
     : artists === null ? html`<p class="empty">Loading…</p>`
     : !artists.length ? html`<p class="empty">Shows are off right now.</p>`
     : html`<input type="search" placeholder="Find an artist" aria-label="Find an artist" value=${q} onInput=${e => setQ(e.target.value)} />
