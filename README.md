@@ -208,7 +208,7 @@ random name (`dusty-fiddle-86`); the player's Share button sends its link.
 
 ### Shows
 
-The home page lists the 30 shows posted most recently ("Recently posted"); `/shows` picks any show
+The home page lists the 30 shows posted most recently ("Recently posted": 10, then More); `/shows` picks any show
 by artist. A show plays start to finish in order, then stops. Its address is
 `/show/<artist>/<show>` (e.g. `/show/Rush/Charlotte-11-22-26`): opening it makes the show's station,
 or joins it in sync if someone is already listening; once it has ended, opening it (or Play again)

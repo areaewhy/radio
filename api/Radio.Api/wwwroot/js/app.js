@@ -219,10 +219,13 @@ function ShowRows({ list }) {
 }
 function Recent() {
   const list = useJson('/shows/recent');
+  const [all, setAll] = useState(false);
   if (!list?.length) return null;
+  const shown = all ? list : list.slice(0, 10);   // 10, then More for the rest of the 30
   return html`<section id="recent">
     <h2>Recently posted</h2>
-    <${ShowRows} list=${list} />
+    <${ShowRows} list=${shown} />
+    ${shown.length < list.length && html`<p class="more"><button type="button" onClick=${() => setAll(true)}>More</button></p>`}
   </section>`;
 }
 function ShowBrowser() {
