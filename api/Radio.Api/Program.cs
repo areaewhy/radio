@@ -25,6 +25,9 @@ builder.Services.AddSingleton(sp =>
     s.Visitors = new VisitorRules(c["VISITOR_POOL"] ?? d.Pool, c.GetValue("VISITOR_MAX", d.MaxAlive),
         c.GetValue("VISITOR_PER_IP_HOUR", d.PerIpPerHour), d.MaxArtists,
         c.GetValue("VISITOR_START_SECONDS", d.StartSeconds), c.GetValue("VISITOR_IDLE_SECONDS", d.IdleSeconds));
+    var sd = new ShowRules();
+    s.ShowLimits = new ShowRules(c.GetValue("SHOW_MAX", sd.MaxAlive), c.GetValue("SHOW_PER_IP_HOUR", sd.PerIpPerHour),
+        sd.StartSeconds, sd.IdleSeconds);
     return s;
 });
 builder.Services.AddHostedService<Reconciler>();
@@ -87,6 +90,8 @@ app.UseStaticFiles();
 app.MapGet("/", () => Page("app.html"));
 app.MapGet("/listen/{name}", (string name) => Page("app.html"));
 app.MapGet("/make", () => Page("app.html"));
+app.MapGet("/shows", () => Page("app.html"));
+app.MapGet("/show/{artist}/{album}", (string artist, string album) => Page("app.html"));
 // Sender page for a broadcast station; the token is entered in the page, not here.
 app.MapGet("/broadcast/{name}", (string name) => Page("broadcast.html"));
 
@@ -116,6 +121,29 @@ app.MapPost("/vote/{name}", async (string name, HttpRequest req, StationStore st
 // Recordings this station now always passes over (3+ plays, skipped on most).
 app.MapGet("/autoskipped/{name}", async (string name, StationStore store) =>
     await store.AutoSkipped(name) is { } l ? Json(l) : Message(404, "no such station"));
+
+// ---- shows (no token; Shows.cs) ---------------------------------------------------------
+// GET /shows/recent: the 30 newest shows in the pool [{artist, album, tracks}].
+// GET /shows/list?artist=<name>: that artist's shows, newest first.
+app.MapGet("/shows/recent", async (StationStore store) =>
+    await store.Shows(null) is { } l ? Json(l) : Message(503, "shows are off"));
+app.MapGet("/shows/list", async (string? artist, StationStore store) =>
+    artist is not { Length: > 0 } ? Message(400, "artist is required")
+    : await store.Shows(artist) is { } l ? Json(l) : Message(503, "shows are off"));
+
+// POST /show  {"artist", "album"} -> {name}: the show's station, shared and in sync; 201 made,
+// 200 joined (or, if it had ended, started again from the top). Deleted when nobody listens.
+app.MapPost("/show", async (HttpContext ctx, StationStore store) =>
+{
+    var buf = new char[4 * 1024];
+    var len = await new StreamReader(ctx.Request.Body).ReadBlockAsync(buf);
+    if (len == buf.Length) return Message(413, "request too large");
+    ShowPost p;
+    try { p = StationStore.ParseShow(new string(buf, 0, len)); }
+    catch (FormatException e) { return Message(400, e.Message); }
+    var r = await store.OpenShow(p, ClientIp(ctx));
+    return Json(new { message = r.Message, name = r.Name }, r.Code);
+});
 
 // ---- visitor stations (no token; Visitors.cs) ----------------------------------------
 // The caller's address: Cloudflare's header when it came through Cloudflare (the connection is

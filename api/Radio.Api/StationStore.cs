@@ -30,6 +30,8 @@ public sealed class Station
     public bool Hidden { get; set; }
     /// <summary>Set = made by a visitor (POST /visitor): deleted when nobody listens (Visitors.cs).</summary>
     public VisitorInfo? Visitor { get; set; }
+    /// <summary>Set = a show station (POST /show): one show's tracks in order, played once.</summary>
+    public ShowInfo? Show { get; set; }
     /// <summary>Read-ahead cursor: the next track to hand to the engine (saved in .pos).</summary>
     public int Pos { get; set; }
     /// <summary>Index of the track that last actually started playing, -1 = unknown (saved in
@@ -120,7 +122,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
                     Color = ColorRx().IsMatch(p.Color) ? p.Color : RandomColor(),
                     Tracks = p.Tracks, Fallback = p.Fallback ?? [],
                     Mix = p.Mix is null ? null : new MixState(p.Mix),
-                    Visitor = ReadVisitor(text),
+                    Visitor = ReadVisitor(text), Show = ReadShow(text),
                     Pos = ReadInt(FilePath(p.Name, ".pos")),
                     Playing = File.Exists(FilePath(p.Name, ".playing")) ? ReadInt(FilePath(p.Name, ".playing")) : -1,
                 };
@@ -173,7 +175,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             stations = m.Stations, years = m.MinYear is null && m.MaxYear is null ? null : new int?[] { m.MinYear, m.MaxYear },
             artist = m.Artist, album = m.Album, title = m.Title, tags = m.Tags, artists = m.Artists, balance = m.Balance, balance_by = m.BalanceBy,
         } : null,
-        visitor = s.Visitor,
+        visitor = s.Visitor, show = s.Show,
     }, FileJson));
 
     void SetPlaying(Station s, int i)
@@ -374,7 +376,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     object InfoOf(Station s, AudioStatus a)
     {
         var votesApply = s.VoteUrl != "" && s.VoteUrl == a.Now.Url;
-        var stat = s.Broadcast || a.Now.Url == "" ? null : (StatsOwner(s, a.Now.Url) ?? s).Stats.GetValueOrDefault(a.Now.Url);
+        var stat = s.Broadcast || a.Now.Url == "" ? null : (StatsHome(s, a.Now.Url) ?? s).Stats.GetValueOrDefault(a.Now.Url);
         // The song after this one: the first downloaded-ahead track, else the next
         // one this station would hand out. Read-only: listeners can't skip ahead.
         var upcoming = a.Next.Count > 0 ? a.Next[0] : Peek(s);
@@ -391,11 +393,14 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             plays = stat?.Plays ?? 0, skips = stat?.Skips ?? 0,
             previous = a.Previous, upcoming,
         };
-        if (s.Mix is null) return info;
-        // Only a mix carries "mix": the page contract for other stations stays as it was.
+        if (s.Mix is null && s.Show is null) return info;
+        // Only a mix carries "mix" and only a show "show": the page contract for other stations stays as it was.
         var node = System.Text.Json.JsonSerializer.SerializeToNode(info, Json.Options)!.AsObject();
-        node["mix"] = System.Text.Json.JsonSerializer.SerializeToNode(s.Mix.Spec, Json.Options);
+        if (s.Mix is not null) node["mix"] = System.Text.Json.JsonSerializer.SerializeToNode(s.Mix.Spec, Json.Options);
         if (s.Visitor is not null) node["visitor"] = true;   // only visitor stations carry it
+        if (s.Show is { } sh)   // ended: every song handed out and the last one over
+            node["show"] = System.Text.Json.JsonSerializer.SerializeToNode(new
+                { artist = sh.Artist, album = sh.Album, ended = s.Pos >= s.Tracks.Count && a.Now.Url == "" }, Json.Options);
         return node;
     }
 
@@ -404,6 +409,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     {
         if (s.Mix is not null) return new TitleArtist("", "");
         int n = s.Tracks.Count, m = s.Fallback.Count;
+        if (s.Show is not null && s.Pos >= n) return new TitleArtist("", "");   // the show's last song: nothing after
         Track? t = s.Broadcast ? null
             : s.Live && s.Pos >= n ? (m > 0 ? s.Fallback[s.FPos % m] : null)
             : n > 0 ? s.Tracks[s.Pos % n] : null;
@@ -421,7 +427,7 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
         try
         {
             return [.. stations.Values.Where(s => !s.Live && !s.Broadcast
-                    && (!s.Hidden || s.Visitor is not null && StatusFor(s, all).Listeners > 0))
+                    && (!s.Hidden || (s.Visitor is not null || s.Show is not null) && StatusFor(s, all).Listeners > 0))
                 .OrderBy(s => s.Name, StringComparer.Ordinal)
                 .Select(s => InfoOf(s, StatusFor(s, all)))];
         }
@@ -470,6 +476,14 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
             }
             if (s.Live && s.Pos >= n) return NextFallback(s);
             if (n == 0) return null;
+            if (s.Show is not null)
+            {
+                // Once, in order, every song (auto-skip is for stations that loop): then silence.
+                if (s.Pos >= n) return null;
+                var st = s.Tracks[s.Pos];
+                SetPos(s, s.Pos + 1);
+                return NextTrack.Of(st);
+            }
             if (s.Live)
             {
                 int i = s.Pos;
@@ -549,6 +563,11 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
     }
 
     /// <summary>The station whose stats a mix's track counts toward; null for non-mix or unknown.</summary>
+    /// <summary>Where a station's plays and votes are counted: a mix's on its source, a show's on the
+    /// pool (shared with everything drawn from it), anything else on itself. Null = nowhere.</summary>
+    Station? StatsHome(Station s, string url) =>
+        s.Mix is not null ? StatsOwner(s, url) : s.Show is not null ? ShowPool() : s;
+
     Station? StatsOwner(Station s, string url) =>
         s.Mix?.SourceOf(url) is { } n && stations.TryGetValue(n, out var src) && src.Mix is null ? src : null;
 
@@ -655,9 +674,9 @@ public sealed partial class StationStore(string dir, IAudio audio, ILogger<Stati
 
     void Bump(Station s, string url, int dp, int ds, int du)
     {
-        if (s.Mix is not null)
+        if (s.Mix is not null || s.Show is not null)
         {
-            if (StatsOwner(s, url) is not { } src) return;
+            if (StatsHome(s, url) is not { } src) return;
             s = src;
         }
         if (s.Live || s.Broadcast || url == "") return;

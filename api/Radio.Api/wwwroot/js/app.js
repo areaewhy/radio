@@ -97,7 +97,7 @@ function useStations() {
 // seconds to fetch the first song. Say which step it's on so the page doesn't look frozen.
 const waiting = (m, eng, name) => !eng.wanted || eng.station !== name ? ''
   : eng.reconnecting ? 'Reconnecting' : eng.connecting ? 'Connecting'
-  : m && !m.missing && !m.title && !m.broadcast ? 'Fetching the first song' : '';
+  : m && !m.missing && !m.title && !m.broadcast && !m.show?.ended ? 'Fetching the first song' : '';
 const Dots = () => html`<span class="dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span>`;
 
 function useEngine() {
@@ -150,9 +150,11 @@ function useSongPos(m) {
 function Card({ s, busy }) {
   const meta = busy ? s.listeners + (s.listeners === 1 ? ' listener' : ' listeners')
     : s.tracks.toLocaleString() + ' tracks' + (s.listeners ? ' · ' + s.listeners + ' listening' : '');
-  return html`<li><${Link} href=${'/listen/' + encodeURIComponent(s.name)} class="card" style=${{ '--c': s.color }}>
+  const href = s.show ? showPath(s.show.artist, s.show.album) : '/listen/' + encodeURIComponent(s.name);
+  const desc = s.show ? s.show.album : s.visitor && describe(s, true);
+  return html`<li><${Link} href=${href} class="card" style=${{ '--c': s.color }}>
     <span class="dot"></span>
-    <div class="mid"><div class="name">${s.name}</div>${s.visitor && html`<div class="desc">${describe(s, true)}</div>`}<div class="now">${label(s) || 'Idle'}</div></div>
+    <div class="mid"><div class="name">${s.show ? s.show.artist : s.name}</div>${desc && html`<div class="desc">${desc}</div>`}<div class="now">${label(s) || 'Idle'}</div></div>
     <div class="meta">${meta}</div>
   <//></li>`;
 }
@@ -164,14 +166,17 @@ function StationList() {
   // Visitor stations come in only while someone listens: Listening now, never the lists below.
   // A mix of one artist (a band station drawn from the pool) is listed with the plain stations.
   const blend = s => s.mix && !(s.mix.artists?.length === 1);
-  const mixes = (stations || []).filter(s => blend(s) && !s.visitor), plain = (stations || []).filter(s => !blend(s) && !s.visitor);
+  // Visitor and show stations come in only while someone listens, under Listening now.
+  const own = s => s.visitor || s.show;
+  const mixes = (stations || []).filter(s => blend(s) && !own(s)), plain = (stations || []).filter(s => !blend(s) && !own(s));
   return html`<main class="list">
     <h1>Radio</h1>
-    <p class="makeit"><${Link} href="/make">Make your own station →<//></p>
+    <p class="makeit"><${Link} href="/make">Make your own station →<//> <${Link} href="/shows">Play a show →<//></p>
     ${busy.length > 0 && html`<section id="live">
       <h2><span class="pulse"></span>Listening now</h2>
       <ul>${busy.map(s => html`<${Card} key=${s.name} s=${s} busy />`)}</ul>
     </section>`}
+    <${Recent} />
     ${mixes.length > 0 && html`<section id="mixes">
       <h2>Mix stations</h2>
       <ul>${mixes.map(s => html`<${Card} key=${s.name} s=${s} />`)}</ul>
@@ -182,6 +187,72 @@ function StationList() {
         : plain.length ? plain.map(s => html`<${Card} key=${s.name} s=${s} />`)
         : html`<li class="empty">No stations yet.</li>`}</ul>
     </section>
+  </main>`;
+}
+
+// ---- shows (one show from the pool, start to finish, once; shared by everyone who opens it) -----
+// A show's lasting address is /show/<artist>/<show>: opening it makes (or joins) its station.
+const showPath = (artist, album) => '/show/' + encodeURIComponent(artist) + '/' + encodeURIComponent(album);
+const showOf = path => {
+  const m = path.match(/^\/show\/([^/]+)\/([^/]+)\/?$/);
+  return m ? { artist: decodeURIComponent(m[1]), album: decodeURIComponent(m[2]) } : null;
+};
+async function openShow(artist, album) {
+  const r = await fetch('/show', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ artist, album }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.message || 'Something went wrong');
+  return d.name;
+}
+function useJson(url) {
+  const [d, setD] = useState(null);
+  useEffect(() => {
+    setD(null);
+    if (!url) return;
+    fetch(url, { cache: 'no-store' }).then(r => r.ok ? r.json() : []).then(setD).catch(() => setD([]));
+  }, [url]);
+  return d;
+}
+function ShowRows({ list }) {
+  if (!list.length) return html`<p class="empty">No shows.</p>`;
+  return html`<ul class="shows">${list.map(e => html`<li><${Link} href=${showPath(e.artist, e.album)}>
+    <span class="artist">${e.artist}</span><span class="album">${e.album}</span><span class="n">${e.tracks} tracks</span><//></li>`)}</ul>`;
+}
+function Recent() {
+  const list = useJson('/shows/recent');
+  if (!list?.length) return null;
+  return html`<section id="recent">
+    <h2>Recently posted</h2>
+    <${ShowRows} list=${list} />
+  </section>`;
+}
+function ShowBrowser() {
+  const artists = useJson('/visitor/artists');
+  const [q, setQ] = useState(''), [artist, setArtist] = useState('');
+  const shows = useJson(artist ? '/shows/list?artist=' + encodeURIComponent(artist) : '');
+  const shown = (artists || []).filter(a => a.name.toLowerCase().includes(q.trim().toLowerCase()));
+  return html`<main class="list builder">
+    <${Link} class="back" href="/">← all stations<//>
+    <h1>Play a show</h1>
+    <p class="intro">Pick an artist, then a show: it plays start to finish, then stops. Anyone who opens
+      the same show hears it with you.</p>
+    ${artist ? html`<div class="chips"><button type="button" class="chip" aria-label=${'Back to all artists'}
+        onClick=${() => setArtist('')}>${artist} ×</button></div>
+      ${shows === null ? html`<p class="empty">Loading…</p>` : html`<${ShowRows} list=${shows} />`}`
+    : artists === null ? html`<p class="empty">Loading…</p>`
+    : !artists.length ? html`<p class="empty">Shows are off right now.</p>`
+    : html`<input type="search" placeholder="Find an artist" aria-label="Find an artist" value=${q} onInput=${e => setQ(e.target.value)} />
+      <ul class="artists">${shown.map(a => html`<li><button type="button" class="pick" onClick=${() => setArtist(a.name)}>
+        <span>${a.name}</span><span class="n">${a.tracks.toLocaleString()} tracks</span></button></li>`)}</ul>`}
+  </main>`;
+}
+function ShowPage({ artist, album }) {
+  const [name, setName] = useState(''), [err, setErr] = useState('');
+  useEffect(() => { openShow(artist, album).then(setName, e => setErr(e.message)); }, [artist, album]);
+  if (name) return html`<${Player} key=${name} name=${name} />`;
+  return html`<main class="player">
+    <${Link} class="back" href="/">← all stations<//>
+    <h1>${artist}</h1><p class="desc">${album}</p>
+    <p class="title">${err || 'Loading…'}</p>
   </main>`;
 }
 
@@ -254,9 +325,9 @@ function Builder() {
 }
 
 // Share: the system share sheet where there is one (phones), else copy the link.
-function Share({ name }) {
+function Share({ name, path }) {
   const [msg, setMsg] = useState('');
-  const url = location.origin + '/listen/' + encodeURIComponent(name);
+  const url = location.origin + (path || '/listen/' + encodeURIComponent(name));
   async function share() {
     try {
       if (navigator.share) return await navigator.share({ title: name, url });
@@ -311,11 +382,13 @@ function Player({ name }) {
   const wait = waiting(m, eng, name);
   if (m?.missing) return html`<main class="player"><${Link} class="back" href="/">← all stations<//>
     <h1>${name}</h1><p class="title">No such station</p></main>`;
-  const title = m?.title || (m ? (m.broadcast ? (m.on_air ? 'On air' : 'Off air') : m.listeners ? 'Loading…' : 'Tune in to start') : ' ');
+  const ended = !!m?.show?.ended;
+  const title = ended ? 'Show ended' : m?.title || (m ? (m.broadcast ? (m.on_air ? 'On air' : 'Off air') : m.listeners ? 'Loading…' : 'Tune in to start') : ' ');
   return html`<main class="player" style=${{ '--c': m?.color || '#8AFB17' }}>
     <${Link} class="back" href="/">← all stations<//>
-    <h1>${name}</h1>
+    <h1>${m?.show ? m.show.artist : name}</h1>
     ${m?.visitor && html`<p class="desc">${describe(m, false)}</p>`}
+    ${m?.show && html`<p class="desc">${m.show.album}</p>`}
     <p class="title" aria-live="polite">${wait ? html`${wait}<${Dots} />` : title}</p>
     <p class="artist">${[m?.artist, m?.album].filter(Boolean).join(' — ')}</p>
     <div class="progress" aria-hidden="true" style=${{ visibility: p ? 'visible' : 'hidden' }}>
@@ -327,6 +400,8 @@ function Player({ name }) {
       <dt>Next</dt><dd>${label(m.upcoming) || '—'}</dd>
     </dl>`}
     <${Viz} name=${name} />
+    ${ended && html`<button type="button" class="tune again"
+      onClick=${() => openShow(m.show.artist, m.show.album).catch(() => {}).then(() => pollNow(name))}>Play again</button>`}
     <button type="button" class=${'tune' + (tunedHere ? ' on' : '') + (wait ? ' busy' : '')}
       onClick=${() => { if (tunedHere) return engine.stop(); engine.tune(name); pollNow(name); }}>
       ${tunedHere ? (eng.reconnecting ? 'Reconnecting…' : 'Stop') : 'Tune in'}</button>
@@ -334,7 +409,7 @@ function Player({ name }) {
     <p class="history">${m?.can_skip && m.plays ? `played ${m.plays}× · skipped ${m.skips || 0}×` : ''}</p>
     <input type="range" min="0" max="1" step="0.05" value=${vol} aria-label="Volume"
       onInput=${e => { setVol(+e.target.value); engine.setVolume(+e.target.value); }} />
-    <${Share} name=${name} />
+    <${Share} name=${name} path=${m?.show && showPath(m.show.artist, m.show.album)} />
     <${AutoSkipped} name=${name} track=${m?.track} />
   </main>`;
 }
@@ -350,7 +425,7 @@ function MiniBar({ name }) {
     <div class="mprog"><div class="fill" style=${{ width: p ? (100 * p.pos / p.len).toFixed(2) + '%' : 0 }}></div></div>
     <${Link} class="mopen" href=${'/listen/' + encodeURIComponent(name)} aria-label=${'Open ' + name}>
       <span class="dot"></span>
-      <span class="mtext"><span class="name">${name}</span><span class="now">${now}</span></span>
+      <span class="mtext"><span class="name">${m?.show ? m.show.artist + ' — ' + m.show.album : name}</span><span class="now">${now}</span></span>
     <//>
     <${Thumbs} name=${name} m=${m} tunedHere=${true} />
     <button type="button" class="mstop" aria-label="Stop" onClick=${() => engine.stop()}>■</button>
@@ -377,7 +452,9 @@ function App() {
   useEffect(() => { document.body.classList.toggle('has-mini', !!mini); }, [mini]);
   useEffect(() => { if (!tuned) document.title = viewed || 'Radio'; }, [tuned, viewed]);
   return html`
-    ${viewed ? html`<${Player} key=${viewed} name=${viewed} />` : path === '/make' ? html`<${Builder} />` : html`<${StationList} />`}
+    ${viewed ? html`<${Player} key=${viewed} name=${viewed} />` : path === '/make' ? html`<${Builder} />`
+      : path === '/shows' ? html`<${ShowBrowser} />` : showOf(path) ? html`<${ShowPage} key=${path} ...${showOf(path)} />`
+      : html`<${StationList} />`}
     ${tuned && html`<${TunedInfo} name=${tuned} path=${path} />`}
     ${mini && html`<${MiniBar} name=${tuned} />`}`;
 }

@@ -47,6 +47,7 @@ Dashed: optional extras (live broadcast, jellytune live clock). A station that u
 | `DELETE /playlist/<name>` | delete a station: stops it and removes its files (same token) |
 | `POST /vote/<name>` | thumbs up/down on the current song (`{"session", "track", "vote"}`; no token) |
 | `/autoskipped/<name>` | recordings the station now always passes over |
+| `/show/<artist>/<show>` | play one show start to finish (see Shows) |
 | `/history/<name>` | the last 100 songs it started, newest first: `[{at, title, artist, album, listeners}]` (not on the page) |
 | `/broadcast/<name>` | browser page that sends your audio to a broadcast station |
 | `/live/<name>` | source mount of a broadcast station (WebSocket or Icecast; password = token) |
@@ -204,6 +205,23 @@ random name (`dusty-fiddle-86`); the player's Share button sends its link.
   (new) or 200 `{name}` (updated); 429 = a limit.
 - Mixes can use the same filter: `"artists": ["Rush", "Yes"]` (exact, case-insensitive).
 - The builder's slider sets `"balance"` (default 0.5; see Mix stations).
+
+### Shows
+
+The home page lists the 30 shows posted most recently ("Recently posted"); `/shows` picks any show
+by artist. A show plays start to finish in order, then stops. Its address is
+`/show/<artist>/<show>` (e.g. `/show/Rush/Charlotte-11-22-26`): opening it makes the show's station,
+or joins it in sync if someone is already listening; once it has ended, opening it (or Play again)
+starts it from the top for everyone tuned in. The station is hidden, shows under Listening now while
+someone listens, and is deleted like a visitor station when nobody does. Plays and votes count on the
+pool, so they are shared with every mix drawn from it.
+
+- Newest and play order come from the pool's order: radio-refresh uploads it newest show first, each
+  show's tracks in the maintainer's list order. Nothing else needs to keep shows.
+- `GET /shows/recent`, `GET /shows/list?artist=<name>`: `[{artist, album, tracks}]`, newest first.
+- `POST /show {"artist", "album"}` (no token) -> `{name}`: 201 made, 200 joined or restarted.
+- Limits (env): `SHOW_MAX` alive (default 20, separate from visitor stations), `SHOW_PER_IP_HOUR`
+  new show stations per IP per hour (default 10).
 
 ### Live stations (jellytune)
 

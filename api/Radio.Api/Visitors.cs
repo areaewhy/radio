@@ -19,6 +19,14 @@ public static class NameGen
 
     public static string Next(Random r) =>
         $"{Adjectives[r.Next(Adjectives.Length)]}-{Nouns[r.Next(Nouns.Length)]}-{r.Next(10, 100)}";
+
+    /// <summary>The same name every time for the same text (a show's artist + album): the words are
+    /// picked by its SHA-256, so it doesn't depend on Random's algorithm.</summary>
+    public static string For(string text)
+    {
+        var h = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text));
+        return $"{Adjectives[BitConverter.ToUInt16(h, 0) % Adjectives.Length]}-{Nouns[BitConverter.ToUInt16(h, 2) % Nouns.Length]}-{10 + BitConverter.ToUInt16(h, 4) % 90}";
+    }
 }
 
 /// <summary>Limits for visitor stations (README > Visitor stations). Pool = the hidden playlist
@@ -27,12 +35,17 @@ public sealed record VisitorRules(
     string Pool = "andymp3-all", int MaxAlive = 20, int PerIpPerHour = 3, int MaxArtists = 50,
     double StartSeconds = 600, double IdleSeconds = 300);
 
-/// <summary>Who made a visitor station and when. Saved with the station; Heard/LastHeard are
-/// runtime only (after a restart the station gets a fresh idle window).</summary>
-public sealed record VisitorInfo(DateTimeOffset Created, string Session, string Ip)
+/// <summary>A station made on demand and deleted when nobody listens (visitor and show stations).
+/// Heard/LastHeard are runtime only: after a restart the station gets a fresh idle window.</summary>
+public abstract record Swept(DateTimeOffset Created)
 {
     [System.Text.Json.Serialization.JsonIgnore] public bool Heard { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset LastHeard { get; set; }
+}
+
+/// <summary>Who made a visitor station and when. Saved with the station.</summary>
+public sealed record VisitorInfo(DateTimeOffset Created, string Session, string Ip) : Swept(Created)
+{
     [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset Updated { get; set; }
 }
 
@@ -174,8 +187,8 @@ public sealed partial class StationStore
         finally { gate.Release(); }
     }
 
-    /// <summary>Deletes visitor stations nobody tuned in to within StartSeconds of creation, or
-    /// nobody has listened to for IdleSeconds. running = the engine's status (null: engine down, skip).</summary>
+    /// <summary>Deletes visitor and show stations nobody tuned in to within StartSeconds of creation,
+    /// or nobody has listened to for IdleSeconds. running = the engine's status (null: engine down, skip).</summary>
     public async Task<List<string>> SweepVisitors(List<AudioStatus>? running)
     {
         if (running is null) return [];
@@ -184,37 +197,41 @@ public sealed partial class StationStore
         try
         {
             var now = time.GetUtcNow();
-            foreach (var s in stations.Values.Where(s => s.Visitor is not null))
+            foreach (var s in stations.Values)
             {
-                var v = s.Visitor!;
+                Swept? v = s.Visitor is not null ? s.Visitor : s.Show;
+                if (v is null) continue;
+                var (start, idle) = s.Show is not null ? (ShowLimits.StartSeconds, ShowLimits.IdleSeconds)
+                    : (Visitors.StartSeconds, Visitors.IdleSeconds);
                 if ((running.FirstOrDefault(a => a.Name == s.Name)?.Listeners ?? 0) > 0)
                 {
                     v.Heard = true;
                     v.LastHeard = now;
                 }
-                else if (v.Heard ? (now - v.LastHeard).TotalSeconds >= Visitors.IdleSeconds
-                                 : (now - v.Created).TotalSeconds >= Visitors.StartSeconds)
+                else if (v.Heard ? (now - v.LastHeard).TotalSeconds >= idle : (now - v.Created).TotalSeconds >= start)
                     gone.Add(s.Name);
             }
         }
         finally { gate.Release(); }
         foreach (var n in gone)
         {
-            log.LogInformation("Visitor station {Name}: nobody listening, deleting", n);
+            log.LogInformation("Station {Name}: made on demand, nobody listening, deleting", n);
             await Delete(n);
         }
         return gone;
     }
 
-    /// <summary>The "visitor" object of a saved station file, null if absent. A station loaded
-    /// after a restart counts as heard now, so it gets a full idle window.</summary>
-    VisitorInfo? ReadVisitor(string json)
+    /// <summary>The "visitor" (or "show") object of a saved station file, null if absent. A station
+    /// loaded after a restart counts as heard now, so it gets a full idle window.</summary>
+    VisitorInfo? ReadVisitor(string json) => ReadSwept<VisitorInfo>(json, "visitor");
+
+    T? ReadSwept<T>(string json, string prop) where T : Swept
     {
         try
         {
             using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("visitor", out var v) || v.ValueKind != JsonValueKind.Object) return null;
-            var info = v.Deserialize<VisitorInfo>(Json.Options);
+            if (!doc.RootElement.TryGetProperty(prop, out var v) || v.ValueKind != JsonValueKind.Object) return null;
+            var info = v.Deserialize<T>(Json.Options);
             if (info is not null) { info.Heard = true; info.LastHeard = time.GetUtcNow(); }
             return info;
         }
